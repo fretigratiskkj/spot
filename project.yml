@@ -5,7 +5,7 @@ targets:
   Spot:
     type: application
     platform: iOS
-       deploymentTarget: "26.0"
+    deploymentTarget: "26.0"
     sources: [App.swift, Spotify.swift, Views.swift, Assets.xcassets]
     settings:
       base:
