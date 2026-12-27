@@ -5,6 +5,11 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - run: |
+          D=Assets.xcassets/AppIcon.appiconset
+          mkdir -p $D
+          cp icon.png $D/
+          echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > $D/Contents.json
       - run: brew install xcodegen && xcodegen generate
       - run: xcodebuild -project Spot.xcodeproj -scheme Spot -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - run: |
