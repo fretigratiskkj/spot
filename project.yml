@@ -5,10 +5,11 @@ targets:
   Spot:
     type: application
     platform: iOS
-    deploymentTarget: "26.0"
-    sources: [App.swift, Spotify.swift, Views.swift]
+       deploymentTarget: "26.0"
+    sources: [App.swift, Spotify.swift, Views.swift, Assets.xcassets]
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
     info:
