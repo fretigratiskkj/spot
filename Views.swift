@@ -653,6 +653,7 @@ struct NowPlaying: View {
     @State private var following = false
     @State private var tone = Color(white: 0.25)
     @State private var upNext: Track?
+    @State private var bpm: Int?
     @State private var compact = false
 
     private var track: Track? { spotify.now?.item }
@@ -714,7 +715,7 @@ struct NowPlaying: View {
     }
 
     private func loadTrack() async {
-        lines = []; saved = false; upNext = nil
+        lines = []; saved = false; upNext = nil; bpm = nil
         guard let track else { return }
         let liked = await spotify.isSaved(track.uri)
         if Task.isCancelled { return }
@@ -722,12 +723,16 @@ struct NowPlaying: View {
         let found = await spotify.lyrics(for: track)
         if Task.isCancelled { return }
         lines = found
+        let tempo = await spotify.bpm(for: track)
+        if Task.isCancelled { return }
+        bpm = tempo
         let next = await spotify.queue().first
         if !Task.isCancelled { upNext = next }
     }
 
     private func position(at date: Date) -> Double {
         spotify.position(at: date) + UserDefaults.standard.double(forKey: "lyricOffset")
+            + UserDefaults.standard.double(forKey: "nudge." + (track?.uri ?? ""))
     }
 
     private func openArtist() {
@@ -782,6 +787,10 @@ struct NowPlaying: View {
                 }.foregroundStyle(.white.opacity(0.6))
             }
             Spacer()
+            if let bpm {
+                Text("\(bpm) BPM").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.white.opacity(0.14), in: .capsule)
+            }
             Button(saved ? "Remover das curtidas" : "Curtir", systemImage: saved ? "heart.fill" : "heart") {
                 guard let uri = track?.uri else { return }
                 let wanted = !saved
@@ -1154,14 +1163,14 @@ struct LyricsView: View {
             }
             if !lines.isEmpty {
                 HStack(spacing: 16) {
-                    Button("Atrasar", systemImage: "minus.circle") { nudge -= 0.3 }.labelStyle(.iconOnly)
+                    Button("Atrasar", systemImage: "minus.circle") { nudge -= 0.3; keep() }.labelStyle(.iconOnly)
                     Text("Sincronia \(nudge, specifier: "%+.1f") s").font(.caption).monospacedDigit()
-                    Button("Adiantar", systemImage: "plus.circle") { nudge += 0.3 }.labelStyle(.iconOnly)
+                    Button("Adiantar", systemImage: "plus.circle") { nudge += 0.3; keep() }.labelStyle(.iconOnly)
                 }
             }
         }
         .task(id: spotify.now?.item?.uri) {
-            lines = []; nudge = 0
+            lines = []; nudge = UserDefaults.standard.double(forKey: "nudge." + (spotify.now?.item?.uri ?? ""))
             if let track = spotify.now?.item { lines = await spotify.lyrics(for: track) }
         }
     }
@@ -1196,6 +1205,11 @@ struct LyricsView: View {
             .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
             .id(index)
         }
+    }
+
+    private func keep() {
+        guard let uri = spotify.now?.item?.uri else { return }
+        UserDefaults.standard.set(nudge, forKey: "nudge." + uri)
     }
 
     private func progress(_ index: Int, at position: Double, length: Double? = nil) -> Double {

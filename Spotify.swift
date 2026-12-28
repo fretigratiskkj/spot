@@ -24,7 +24,10 @@ struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let it
 struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
 struct Entry: Decodable { let item: Track?; let track: Track? }
 private struct Queue: Decodable { let queue: [Track] }
-private struct Lyrics: Decodable { let syncedLyrics: String? }
+private struct Lyrics: Decodable { let syncedLyrics: String?; let duration: Double? }
+private struct DeezerList: Decodable { let data: [DeezerID] }
+private struct DeezerID: Decodable { let id: Int }
+private struct DeezerTrack: Decodable { let bpm: Double? }
 struct Line: Identifiable { let id: Int; let time: Double; let text: String }
 struct Devices: Decodable { let devices: [Device] }
 private struct Token: Decodable { let scope: String?; let access_token: String; let expires_in: Double; let refresh_token: String? }
@@ -331,14 +334,23 @@ private enum Keychain {
     func lyrics(for track: Track) async -> [Line] {
         let base: [URLQueryItem] = [.init(name: "track_name", value: track.name),
                                     .init(name: "artist_name", value: track.artists.first?.name ?? "")]
-        let exact = base + [.init(name: "album_name", value: track.album?.name ?? ""),
-                            .init(name: "duration", value: String(track.duration_ms / 1000))]
+        let seconds = Double(track.duration_ms) / 1000
+        var c = URLComponents(string: "https://lrclib.net/api/get")!
+        c.queryItems = base + [.init(name: "album_name", value: track.album?.name ?? ""),
+                               .init(name: "duration", value: String(Int(seconds)))]
         var found: String?
-        for items in [exact, base] where found == nil {
-            var c = URLComponents(string: "https://lrclib.net/api/get")!
-            c.queryItems = items
-            if let (data, _) = try? await URLSession.shared.data(from: c.url!) {
-                found = (try? JSONDecoder().decode(Lyrics.self, from: data))?.syncedLyrics
+        if let (data, _) = try? await URLSession.shared.data(from: c.url!) {
+            found = (try? JSONDecoder().decode(Lyrics.self, from: data))?.syncedLyrics
+        }
+        // Sem a versão exata: escolhe a letra cuja duração mais se parece com a da faixa.
+        if found == nil {
+            var search = URLComponents(string: "https://lrclib.net/api/search")!
+            search.queryItems = base
+            if let (data, _) = try? await URLSession.shared.data(from: search.url!),
+               let list = try? JSONDecoder().decode([Lyrics].self, from: data) {
+                let gap: (Lyrics) -> Double = { abs(($0.duration ?? 0) - seconds) }
+                let best = list.filter { $0.syncedLyrics != nil }.min { gap($0) < gap($1) }
+                if let best, gap(best) <= 10 { found = best.syncedLyrics }
             }
         }
         guard let text = found else { return [] }
@@ -348,6 +360,19 @@ private enum Keychain {
             guard half.count == 2, clock.count == 2, let m = Double(clock[0]), let s = Double(clock[1]) else { return nil }
             return Line(id: index, time: m * 60 + s, text: half[1].trimmingCharacters(in: .whitespaces))
         }
+    }
+
+    /// BPM pelo catálogo público do Deezer. O Spotify não entrega esse dado para apps novos.
+    func bpm(for track: Track) async -> Int? {
+        var c = URLComponents(string: "https://api.deezer.com/search")!
+        c.queryItems = [.init(name: "q", value: "artist:\"\(track.artists.first?.name ?? "")\" track:\"\(track.name)\""),
+                        .init(name: "limit", value: "1")]
+        guard let (data, _) = try? await URLSession.shared.data(from: c.url!),
+              let id = (try? JSONDecoder().decode(DeezerList.self, from: data))?.data.first?.id,
+              let url = URL(string: "https://api.deezer.com/track/\(id)"),
+              let (info, _) = try? await URLSession.shared.data(from: url),
+              let bpm = (try? JSONDecoder().decode(DeezerTrack.self, from: info))?.bpm, bpm > 0 else { return nil }
+        return Int(bpm.rounded())
     }
 
     /// context: álbum ou playlist. tracks: fila avulsa.
