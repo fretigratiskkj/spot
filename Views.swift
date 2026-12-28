@@ -81,7 +81,15 @@ struct Home: View {
                     Cover(url: spotify.me?.images?.first?.url, radius: 16).frame(width: 32)
                 }.accessibilityLabel("Perfil")
             }
-            .sheet(isPresented: $profile) { Profile() }
+            .sheet(isPresented: $profile) {
+                NavigationStack {
+                    Profile()
+                        .navigationTitle("Configurações")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { Button("Fechar", systemImage: "xmark") { profile = false } }
+                }
+                .presentationDragIndicator(.visible)
+            }
             .refreshable { await spotify.load() }
         }
     }
@@ -414,8 +422,7 @@ struct NowPlaying: View {
                 }.buttonStyle(.plain).foregroundStyle(.secondary).lineLimit(1)
                 .sheet(item: $artist) { item in NavigationStack { ArtistView(item: item) } }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            ProgressView(value: min(Double(spotify.now?.progress_ms ?? 0), Double(track?.duration_ms ?? 1)),
-                         total: Double(max(track?.duration_ms ?? 1, 1)))
+            SeekBar()
             GlassEffectContainer {
                 HStack(spacing: 24) {
                     control("backward.fill", "Anterior") { await spotify.command("previous") }
@@ -585,24 +592,28 @@ struct LyricsView: View {
                 let current = lines.lastIndex { $0.time <= position } ?? -1
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 22) {
+                        VStack(spacing: 24) {
                             if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
                             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                                 let active = index == current
-                                let far = Double(min(abs(index - current), 4))
-                                Text(active ? sung(index, at: position) : AttributedString(line.text.isEmpty ? "•••" : line.text))
-                                    .font(.system(size: lyricSize + 4, weight: .heavy))
-                                    .opacity(active ? 1 : 0.45 - far * 0.06)
-                                    .blur(radius: active ? 0 : far * 0.7)
-                                    .scaleEffect(active ? 1 : 0.9, anchor: .leading)
-                                    .shadow(color: .white.opacity(active ? 0.35 : 0), radius: 10)
-                                    .animation(.spring(response: 0.55, dampingFraction: 0.75), value: current)
-                                    .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
-                                    .id(index)
+                                Group {
+                                    if line.text.isEmpty {
+                                        if active { dots(index, at: position) } else { Color.clear.frame(height: 1) }
+                                    } else {
+                                        Text(active ? sung(index, at: position) : AttributedString(line.text))
+                                    }
+                                }
+                                .font(.system(size: lyricSize + 2, weight: .bold))
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.white.opacity(active ? 1 : 0.32))
+                                .frame(maxWidth: .infinity)
+                                .contentShape(.rect)
+                                .animation(.easeInOut(duration: 0.35), value: current)
+                                .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
+                                .id(index)
                             }
                         }
-                        .padding(.vertical, 140)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 160)
                     }
                     .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
                     .onChange(of: current) { _, index in
@@ -624,20 +635,37 @@ struct LyricsView: View {
         }
     }
 
-    /// Cada letra acende aos poucos. O tempo dentro da linha é estimado.
-    private func sung(_ index: Int, at position: Double) -> AttributedString {
+    private func progress(_ index: Int, at position: Double, length: Double? = nil) -> Double {
         let line = lines[index]
         let next = index + 1 < lines.count ? lines[index + 1].time : line.time + 5
-        let text = line.text.isEmpty ? "•••" : line.text
-        let length = max(0.3, min((next - line.time) * 0.92, Double(text.count) * 0.11 + 0.6))
-        let head = max(0, (position - line.time) / length) * Double(text.count + 3)
+        let span = max(0.3, min((next - line.time) * 0.92, length ?? next - line.time))
+        return min(1, max(0, (position - line.time) / span))
+    }
+
+    /// Palavra por palavra. O tempo de cada uma é estimado pelo tamanho.
+    private func sung(_ index: Int, at position: Double) -> AttributedString {
+        let text = lines[index].text
+        let head = progress(index, at: position, length: Double(text.count) * 0.11 + 0.6) * Double(text.count)
         var result = AttributedString()
-        for (i, character) in text.enumerated() {
-            var piece = AttributedString(String(character))
-            piece.foregroundColor = .white.opacity(0.3 + 0.7 * min(1, max(0, (head - Double(i)) / 3)))
+        var start = 0
+        for word in text.split(separator: " ", omittingEmptySubsequences: false) {
+            var piece = AttributedString(String(word) + " ")
+            piece.foregroundColor = .white.opacity(0.35 + 0.65 * min(1, max(0, (head - Double(start) + 1) / 3)))
             result += piece
+            start += word.count + 1
         }
+        result.characters.removeLast()
         return result
+    }
+
+    /// Três pontos que acendem durante os trechos instrumentais.
+    private func dots(_ index: Int, at position: Double) -> some View {
+        let done = progress(index, at: position) * 3
+        return HStack(spacing: 8) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().fill(.white.opacity(0.3 + 0.7 * min(1, max(0, done - Double(i))))).frame(width: 10, height: 10)
+            }
+        }
     }
 }
 
@@ -722,5 +750,39 @@ struct ArtistView: View {
             albums = await spotify.albums(of: item.id)
             songs = await spotify.search("artist:\"\(item.name)\"").filter { $0.artists.contains { $0.uri == item.id } }
         }
+    }
+}
+
+/// Calcula a posição a cada quadro, sem esperar a consulta de 3 em 3 segundos.
+struct SeekBar: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var dragged: Double?
+
+    var body: some View {
+        let playing = spotify.now?.is_playing == true
+        let total = Double(max(spotify.now?.item?.duration_ms ?? 1000, 1000)) / 1000
+        TimelineView(.animation(paused: !playing)) { time in
+            let elapsed = playing ? max(0, time.date.timeIntervalSince(spotify.fetched)) : 0
+            let position = dragged ?? min(total, Double(spotify.now?.progress_ms ?? 0) / 1000 + elapsed)
+            VStack(spacing: 2) {
+                Slider(value: Binding(get: { position }, set: { dragged = $0 }), in: 0...total) { editing in
+                    if editing {
+                        dragged = position
+                    } else if let target = dragged {
+                        Task { await spotify.seek(target); dragged = nil }
+                    }
+                }
+                .sliderThumbVisibility(.hidden)
+                HStack {
+                    Text(clock(position))
+                    Spacer()
+                    Text(clock(total))
+                }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func clock(_ seconds: Double) -> String {
+        String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 }
