@@ -2,7 +2,7 @@ import SwiftUI
 import AuthenticationServices
 import CryptoKit
 
-let clientID = "COLE_SEU_CLIENT_ID_AQUI"
+let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
 private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read"
 
