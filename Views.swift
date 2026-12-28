@@ -544,6 +544,11 @@ struct Liked: View {
         spotify.liked.filter { query.isEmpty || ($0.name + $0.artists.map(\.name).joined()).localizedCaseInsensitiveContains(query) }
     }
 
+    /// O Spotify recusa filas enormes: manda 100 por vez, sem arquivos locais.
+    private func queue(_ tracks: some Sequence<Track>) -> [String] {
+        Array(tracks.lazy.map(\.uri).filter { !$0.hasPrefix("spotify:local:") }.prefix(100))
+    }
+
     var body: some View {
         let list = shown
         List {
@@ -556,12 +561,12 @@ struct Liked: View {
                 Text("Músicas curtidas").font(.title.bold())
                 if let m = spotify.message { Text(m).font(.footnote) }
                 HStack(spacing: 24) {
-                    Text(spotify.liked.count == 50 ? "50 mais recentes" : "\(spotify.liked.count) músicas").font(.subheadline).foregroundStyle(.secondary)
+                    Text("\(spotify.liked.count) músicas" + (spotify.loadingLiked ? " • carregando…" : "")).font(.subheadline).foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        Task { await spotify.play(tracks: list.map(\.uri)); await spotify.setting("/shuffle?state=true") }
+                        Task { await spotify.play(tracks: queue(list.shuffled())) }
                     } label: { Image(systemName: "shuffle").font(.title3) }.accessibilityLabel("Aleatório")
-                    Button { Task { await spotify.play(tracks: list.map(\.uri)) } } label: {
+                    Button { Task { await spotify.play(tracks: queue(list)) } } label: {
                         Image(systemName: "play.fill").font(.title2).foregroundStyle(.black)
                             .frame(width: 56, height: 56)
                             .background(accentColors[accent] ?? .pink, in: .circle)
@@ -571,7 +576,7 @@ struct Liked: View {
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
             ForEach(Array(list.enumerated()), id: \.offset) { index, track in
                 Button {
-                    Task { await spotify.play(tracks: list[index...].map(\.uri)) }
+                    Task { await spotify.play(tracks: queue(list[index...])) }
                 } label: {
                     HStack(spacing: 12) {
                         Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 48)

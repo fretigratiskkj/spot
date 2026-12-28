@@ -61,6 +61,7 @@ private enum Keychain {
     var recent: [Track] = []
     var artists: [TopArtist] = []
     var devices: [Device] = []
+    var loadingLiked = false
     var covers: [String: URL] = [:]
     var message: String?
     private var access = ""
@@ -138,7 +139,9 @@ private enum Keychain {
             let a: Page<SavedAlbum> = try await get("me/albums?limit=50")
             let p: Page<Playlist> = try await get("me/playlists?limit=50")
             let t: Page<SavedTrack> = try await get("me/tracks?limit=50")
-            albums = a.items.map(\.album); playlists = p.items; liked = t.items.map(\.track)
+            albums = a.items.map(\.album); playlists = p.items
+            if liked.count <= 50 || t.items.count < 50 { liked = t.items.map(\.track) }
+            if t.items.count == 50 { Task { await loadAllLiked() } }
             message = nil
             me = try? await get("me")
             if let f: Following = try? await get("me/following?type=artist&limit=50") { followed = f.artists.items }
@@ -148,6 +151,34 @@ private enum Keychain {
             }
             if let top: Page<TopArtist> = try? await get("me/top/artists?limit=20") { artists = top.items }
         } catch { message = "Não deu para carregar sua biblioteca. Puxe para tentar de novo." }
+    }
+
+    /// A API entrega no máximo 50 por vez, então busca página por página até acabar.
+    private func loadAllLiked() async {
+        if loadingLiked { return }
+        loadingLiked = true
+        defer { loadingLiked = false }
+        var all: [Track] = []
+        var offset = 0
+        var failures = 0
+        while true {
+            do {
+                let page: Page<SavedTrack> = try await get("me/tracks?limit=50&offset=\(offset)")
+                all += page.items.map(\.track)
+                if all.count > liked.count { liked = all }
+                if page.items.count < 50 { break }
+                offset += 50
+                failures = 0
+            } catch {
+                failures += 1
+                if failures > 3 || !loggedIn {
+                    message = "Não deu para carregar todas as curtidas. Puxe para tentar de novo."
+                    return
+                }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        liked = all
     }
 
     func refresh() async {
