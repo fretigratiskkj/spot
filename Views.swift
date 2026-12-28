@@ -149,7 +149,7 @@ struct Profile: View {
     @AppStorage("grid") private var grid = false
     @AppStorage("lyricSize") private var lyricSize = 22.0
     @AppStorage("lyricOffset") private var lyricOffset = 0.0
-    @AppStorage("lyricVideo") private var lyricVideo = false
+    @AppStorage("lyricStyle") private var lyricStyle = "apple"
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -192,9 +192,10 @@ struct Profile: View {
                 Toggle("Biblioteca em grade", isOn: $grid)
             }
             Section("Letras") {
-                Picker("Estilo", selection: $lyricVideo) {
-                    Text("Nova (centralizada)").tag(false)
-                    Text("Karaokê (letra por letra)").tag(true)
+                Picker("Estilo", selection: $lyricStyle) {
+                    Text("Apple Music").tag("apple")
+                    Text("Nova (centralizada)").tag("nova")
+                    Text("Karaokê (letra por letra)").tag("karaoke")
                 }
                 LabeledContent("Tamanho") { Slider(value: $lyricSize, in: 16...34, step: 2) }
                 Stepper("Ajuste de tempo: \(lyricOffset, specifier: "%+.1f") s", value: $lyricOffset, in: -5...5, step: 0.5)
@@ -608,7 +609,12 @@ struct MiniPlayer: View {
     var body: some View {
         HStack(spacing: 12) {
             Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 6).frame(width: 32)
-            Text(spotify.now?.item?.name ?? "Nada tocando").lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(spotify.now?.item?.name ?? "Nada tocando").font(.subheadline.bold()).lineLimit(1)
+                if let track = spotify.now?.item {
+                    Text(track.artists.map(\.name).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             Spacer()
             Button(spotify.now?.is_playing == true ? "Pausar" : "Tocar",
                    systemImage: spotify.now?.is_playing == true ? "pause.fill" : "play.fill") {
@@ -646,7 +652,7 @@ struct NowPlaying: View {
     @State private var info: TopArtist?
     @State private var following = false
     @State private var tone = Color(white: 0.25)
-    @State private var card = Color(white: 0.35)
+    @State private var upNext: Track?
     @State private var compact = false
 
     private var track: Track? { spotify.now?.item }
@@ -657,7 +663,7 @@ struct NowPlaying: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 20) {
                 topBar
-                Cover(url: art, radius: 8)
+                Cover(url: art, radius: 22)
                     .onTapGesture { zoom = true }
                     .shadow(radius: 24, y: 12)
                     .padding(.vertical, 12)
@@ -667,9 +673,9 @@ struct NowPlaying: View {
                 controls
                 bottomRow
                 if let m = spotify.message { Text(m).font(.footnote) }
-                if !lines.isEmpty { lyricsCard }
-                if info != nil { aboutCard }
                 if track != nil { creditsCard }
+                if let upNext { nextSection(upNext) }
+                if info != nil { aboutCard }
             }
             .padding(.horizontal, 24).padding(.bottom, 30)
         }
@@ -678,14 +684,14 @@ struct NowPlaying: View {
         }
         .overlay(alignment: .top) { if compact { compactBar } }
         .background {
-            LinearGradient(stops: [.init(color: tone, location: 0), .init(color: Color(white: 0.07), location: 1)],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            ZStack {
+                Color(white: 0.09)
+                LinearGradient(colors: [tone.opacity(0.45), .clear], startPoint: .top, endPoint: .center)
+            }.ignoresSafeArea()
         }
         .foregroundStyle(.white).tint(.white)
         .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
-        .sheet(isPresented: $fullLyrics) {
-            VStack { LyricsView(); SeekBar() }.padding(24).presentationBackground(tone).presentationDragIndicator(.visible)
-        }
+        .sheet(isPresented: $fullLyrics) { LyricsScreen(saved: $saved) }
         .sheet(isPresented: $showQueue) { QueueView() }
         .sheet(item: $artist) { item in NavigationStack { ArtistView(item: item) } }
         .task(id: track?.uri) { await loadTrack() }
@@ -703,19 +709,21 @@ struct NowPlaying: View {
             color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
             withAnimation {
                 tone = Color(hue: h, saturation: s, brightness: min(b, 0.5))
-                card = Color(hue: h, saturation: min(1, s * 1.2), brightness: min(max(b, 0.45), 0.7))
             }
         }
     }
 
     private func loadTrack() async {
-        lines = []; saved = false
+        lines = []; saved = false; upNext = nil
         guard let track else { return }
         let liked = await spotify.isSaved(track.uri)
         if Task.isCancelled { return }
         saved = liked
         let found = await spotify.lyrics(for: track)
-        if !Task.isCancelled { lines = found }
+        if Task.isCancelled { return }
+        lines = found
+        let next = await spotify.queue().first
+        if !Task.isCancelled { upNext = next }
     }
 
     private func position(at date: Date) -> Double {
@@ -766,18 +774,20 @@ struct NowPlaying: View {
 
     private var titleRow: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(track?.name ?? "Nada tocando").font(.title2.bold()).lineLimit(1)
-                Button(track?.artists.map(\.name).joined(separator: ", ") ?? "") { openArtist() }
-                    .foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                HStack(spacing: 6) {
+                    if track?.explicit == true { Image(systemName: "e.square.fill") }
+                    Button(track?.artists.map(\.name).joined(separator: ", ") ?? "") { openArtist() }.lineLimit(1)
+                }.foregroundStyle(.white.opacity(0.6))
             }
             Spacer()
-            Button(saved ? "Remover das curtidas" : "Curtir", systemImage: saved ? "checkmark.circle.fill" : "plus.circle") {
+            Button(saved ? "Remover das curtidas" : "Curtir", systemImage: saved ? "heart.fill" : "heart") {
                 guard let uri = track?.uri else { return }
                 let wanted = !saved
                 Task { if await spotify.setSaved(uri, wanted), track?.uri == uri { saved = wanted } }
             }
-            .labelStyle(.iconOnly).font(.title).foregroundStyle(saved ? .green : .white)
+            .labelStyle(.iconOnly).font(.title2).foregroundStyle(saved ? .pink : .white)
         }
     }
 
@@ -819,6 +829,7 @@ struct NowPlaying: View {
                 Button("Atualizar lista", systemImage: "arrow.clockwise") { Task { await spotify.loadDevices() } }
             } label: { Image(systemName: "hifispeaker.and.homepod") }
             Spacer()
+            Button("Letra", systemImage: "music.mic") { fullLyrics = true }.labelStyle(.iconOnly).disabled(lines.isEmpty)
             if let id = track?.uri.split(separator: ":").last, let url = URL(string: "https://open.spotify.com/track/\(id)") {
                 ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
             }
@@ -828,43 +839,21 @@ struct NowPlaying: View {
         .task { await spotify.loadDevices() }
     }
 
-    private var lyricsCard: some View {
+    private func nextSection(_ next: Track) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Letra").font(.headline)
-                Spacer()
-                ShareLink(item: lines.map(\.text).joined(separator: "\n")) { Image(systemName: "square.and.arrow.up") }
-                    .buttonStyle(.glass).buttonBorderShape(.circle)
-                Button("Expandir", systemImage: "arrow.up.left.and.arrow.down.right") { fullLyrics = true }
-                    .labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle)
-            }
-            TimelineView(.periodic(from: .now, by: 0.25)) { time in
-                let now = position(at: time.date)
-                let current = lines.lastIndex { $0.time <= now } ?? -1
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 18) {
-                            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                                Text(line.text.isEmpty ? "•••" : line.text)
-                                    .font(.title2.bold())
-                                    .foregroundStyle(index <= current ? .white : .black)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(index)
-                            }
-                        }
+            Text("A seguir").font(.title3.bold())
+            Button { showQueue = true } label: {
+                HStack(spacing: 14) {
+                    Cover(url: next.album?.images?.first?.url, radius: 10).frame(width: 52)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(next.name).font(.subheadline.bold()).lineLimit(1)
+                        Text(next.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                     }
-                    .scrollDisabled(true)
-                    .onChange(of: current, initial: true) { _, index in
-                        withAnimation { proxy.scrollTo(max(0, index), anchor: .center) }
-                    }
-                }
-            }
-            .frame(height: 260)
-            .contentShape(.rect)
-            .onTapGesture { fullLyrics = true }
+                    Spacer(minLength: 0)
+                }.contentShape(.rect)
+            }.buttonStyle(.plain)
         }
-        .padding(18)
-        .background(card, in: .rect(cornerRadius: 16))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var aboutCard: some View {
@@ -921,6 +910,60 @@ struct NowPlaying: View {
         }
         .padding(.horizontal, 24).padding(.vertical, 12)
         .background(tone)
+    }
+}
+
+struct LyricsScreen: View {
+    @Environment(Spotify.self) private var spotify
+    @Binding var saved: Bool
+    @State private var showQueue = false
+
+    var body: some View {
+        let track = spotify.now?.item
+        let art = track?.album?.images?.first?.url
+        let playing = spotify.now?.is_playing == true
+        VStack(spacing: 18) {
+            HStack(spacing: 14) {
+                Cover(url: art, radius: 12).frame(width: 64)
+                VStack(alignment: .leading) {
+                    Text(track?.name ?? "").font(.headline).lineLimit(1)
+                    Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                }
+                Spacer()
+                Button(saved ? "Remover das curtidas" : "Curtir", systemImage: saved ? "star.fill" : "star") {
+                    guard let uri = track?.uri else { return }
+                    let wanted = !saved
+                    Task { if await spotify.setSaved(uri, wanted), spotify.now?.item?.uri == uri { saved = wanted } }
+                }.labelStyle(.iconOnly).font(.title2)
+            }
+            LyricsView()
+            SeekBar(flat: true)
+            HStack {
+                Spacer()
+                Button("Anterior", systemImage: "backward.fill") { Task { await spotify.previous() } }
+                Spacer()
+                Button(playing ? "Pausar" : "Tocar", systemImage: playing ? "pause.fill" : "play.fill") {
+                    Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
+                }.font(.system(size: 44))
+                Spacer()
+                Button("Próxima", systemImage: "forward.fill") { Task { await spotify.command("next") } }
+                Spacer()
+            }.labelStyle(.iconOnly).font(.system(size: 30))
+            Button("Fila", systemImage: "list.bullet") { showQueue = true }.labelStyle(.iconOnly).font(.title2)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white).tint(.white)
+        .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
+        .background {
+            ZStack {
+                Color.black
+                AsyncImage(url: art) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
+                    .blur(radius: 80).opacity(0.65)
+                Color.black.opacity(0.2)
+            }.ignoresSafeArea()
+        }
+        .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showQueue) { QueueView() }
     }
 }
 
@@ -1079,9 +1122,11 @@ struct LyricsView: View {
     @Environment(Spotify.self) private var spotify
     @State private var lines: [Line] = []
     @State private var nudge = 0.0
+    private var apple: Bool { style == "apple" }
+    private var left: Bool { style != "nova" }
     @AppStorage("lyricSize") private var lyricSize = 22.0
     @AppStorage("lyricOffset") private var lyricOffset = 0.0
-    @AppStorage("lyricVideo") private var fromVideo = false
+    @AppStorage("lyricStyle") private var style = "apple"
 
     var body: some View {
         VStack {
@@ -1092,18 +1137,18 @@ struct LyricsView: View {
                 let current = lines.lastIndex { $0.time <= position } ?? -1
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        VStack(alignment: fromVideo ? .leading : .center, spacing: fromVideo ? 22 : 24) {
+                        VStack(alignment: left ? .leading : .center, spacing: apple ? 30 : left ? 22 : 24) {
                             if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
                             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                                 row(index, line, current: current, at: position)
                             }
                         }
-                        .padding(.vertical, fromVideo ? 140 : 160)
-                        .frame(maxWidth: .infinity, alignment: fromVideo ? .leading : .center)
+                        .padding(.vertical, left ? 140 : 160)
+                        .frame(maxWidth: .infinity, alignment: left ? .leading : .center)
                     }
                     .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
                     .onChange(of: current) { _, index in
-                        withAnimation(.spring(response: 0.8, dampingFraction: 0.85)) { proxy.scrollTo(max(0, index), anchor: .center) }
+                        withAnimation(.spring(response: 0.8, dampingFraction: 0.85)) { proxy.scrollTo(max(0, index), anchor: apple ? UnitPoint(x: 0.5, y: 0.25) : .center) }
                     }
                 }
             }
@@ -1123,14 +1168,14 @@ struct LyricsView: View {
 
     @ViewBuilder private func row(_ index: Int, _ line: Line, current: Int, at position: Double) -> some View {
         let active = index == current
-        if fromVideo {
+        if left {
             let far = Double(min(abs(index - current), 4))
             Text(active ? letters(index, at: position) : AttributedString(line.text.isEmpty ? "•••" : line.text))
-                .font(.system(size: lyricSize + 4, weight: .heavy))
-                .opacity(active ? 1 : 0.45 - far * 0.06)
-                .blur(radius: active ? 0 : far * 0.7)
-                .scaleEffect(active ? 1 : 0.9, anchor: .leading)
-                .shadow(color: .white.opacity(active ? 0.35 : 0), radius: 10)
+                .font(.system(size: lyricSize + (apple ? 10 : 4), weight: apple ? .bold : .heavy))
+                .opacity(active ? 1 : (apple ? 0.5 : 0.45) - far * 0.06)
+                .blur(radius: active ? 0 : far * (apple ? 1.2 : 0.7))
+                .scaleEffect(active || apple ? 1 : 0.9, anchor: .leading)
+                .shadow(color: .white.opacity(active && !apple ? 0.35 : 0), radius: 10)
                 .animation(.spring(response: 0.55, dampingFraction: 0.75), value: current)
                 .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
                 .id(index)
@@ -1472,6 +1517,7 @@ struct ArtistView: View {
 /// Calcula a posição a cada quadro, sem esperar a consulta de 3 em 3 segundos.
 struct SeekBar: View {
     @Environment(Spotify.self) private var spotify
+    var flat = false
     @State private var dragged: Double?
 
     var body: some View {
@@ -1481,11 +1527,30 @@ struct SeekBar: View {
             let elapsed = playing ? max(0, time.date.timeIntervalSince(spotify.fetched)) : 0
             let position = dragged ?? min(total, Double(spotify.now?.progress_ms ?? 0) / 1000 + elapsed)
             VStack(spacing: 2) {
-                Slider(value: Binding(get: { position }, set: { dragged = $0 }), in: 0...total) { editing in
-                    if editing {
-                        dragged = position
-                    } else if let target = dragged {
-                        Task { await spotify.seek(target); dragged = nil }
+                if flat {
+                    GeometryReader { box in
+                        Capsule().fill(.white.opacity(0.25))
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(.white.opacity(0.85)).frame(width: box.size.width * position / total)
+                            }
+                            .clipShape(.capsule)
+                            .frame(height: dragged == nil ? 7 : 12)
+                            .frame(maxHeight: .infinity)
+                            .contentShape(.rect)
+                            .gesture(DragGesture(minimumDistance: 0)
+                                .onChanged { dragged = total * min(1, max(0, $0.location.x / box.size.width)) }
+                                .onEnded { _ in
+                                    guard let target = dragged else { return }
+                                    Task { await spotify.seek(target); dragged = nil }
+                                })
+                    }.frame(height: 24)
+                } else {
+                    Slider(value: Binding(get: { position }, set: { dragged = $0 }), in: 0...total) { editing in
+                        if editing {
+                            dragged = position
+                        } else if let target = dragged {
+                            Task { await spotify.seek(target); dragged = nil }
+                        }
                     }
                 }
                 HStack {
