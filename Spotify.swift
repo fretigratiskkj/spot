@@ -13,7 +13,7 @@ struct Me: Decodable { let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
 struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
-struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album? }
+struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album?; let explicit: Bool? }
 struct Owner: Decodable { let display_name: String? }
 struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
 struct Following: Decodable { let artists: Page<TopArtist> }
@@ -266,7 +266,8 @@ private enum Keychain {
             message = nil
             return true
         } catch {
-            message = "Não deu. Toque em Sair nas configurações e entre de novo."
+            let scope = uri.contains(":artist:") ? "user-follow-modify" : "user-library-modify"
+            message = granted.contains(scope) ? "O Spotify recusou. Erro \(lastError)" : "Falta permissão. Toque em Sair e entre de novo."
             return false
         }
     }
