@@ -18,16 +18,36 @@ struct Backdrop: View {
     @AppStorage("blurArt") private var blurArt = true
     @AppStorage("blur") private var blur = 90.0
     @AppStorage("strength") private var strength = 0.35
+    @AppStorage("theme") private var theme = "glass"
+    @AppStorage("palette") private var palette = "Padrão"
+    private var base: Color {
+        if let color = palettes[palette] { return color }
+        switch theme {
+        case "spotify": return Color(white: 0.07)
+        case "apple": return .black
+        default: return Color(red: 0.21, green: 0.2, blue: 0.25)
+        }
+    }
     var body: some View {
         ZStack {
-            Color(red: 0.21, green: 0.2, blue: 0.25)
-            if blurArt {
+            base
+            if theme == "spotify" {
+                LinearGradient(colors: [.white.opacity(0.08), .clear], startPoint: .top, endPoint: .center)
+            }
+            if theme == "glass" && blurArt {
                 AsyncImage(url: spotify.now?.item?.album?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
                     .blur(radius: blur).opacity(strength)
             }
         }.ignoresSafeArea()
     }
 }
+
+let palettes: [String: Color] = [
+    "Oceano": Color(red: 0.03, green: 0.13, blue: 0.22),
+    "Floresta": Color(red: 0.05, green: 0.16, blue: 0.11),
+    "Vinho": Color(red: 0.2, green: 0.04, blue: 0.09),
+    "Uva": Color(red: 0.13, green: 0.07, blue: 0.22)
+]
 
 struct Item: Identifiable {
     let id: String
@@ -150,7 +170,20 @@ struct Profile: View {
     @AppStorage("lyricSize") private var lyricSize = 22.0
     @AppStorage("lyricOffset") private var lyricOffset = 0.0
     @AppStorage("lyricStyle") private var lyricStyle = "apple"
+    @AppStorage("theme") private var theme = "glass"
+    @AppStorage("palette") private var palette = "Padrão"
     @Environment(\.openURL) private var openURL
+
+    /// Cada tema ajusta destaque, cantos e estilo das letras. Depois dá para mudar um a um.
+    private func apply(_ name: String) {
+        theme = name
+        palette = "Padrão"
+        switch name {
+        case "spotify": accent = "Verde"; corner = 6; lyricStyle = "nova"
+        case "apple": accent = "Vermelho"; corner = 12; lyricStyle = "apple"
+        default: accent = "Rosa"; corner = 18; lyricStyle = "apple"; blurArt = true
+        }
+    }
 
     var body: some View {
         Form {
@@ -179,6 +212,17 @@ struct Profile: View {
                     } label: {
                         Label(device.name, systemImage: device.is_active ? "speaker.wave.2.fill" : "hifispeaker")
                     }
+                }
+            }
+            Section("Temas") {
+                Picker("Tema", selection: Binding(get: { theme }, set: apply)) {
+                    Text("Spotify").tag("spotify")
+                    Text("Liquid Glass").tag("glass")
+                    Text("Apple Music").tag("apple")
+                }.pickerStyle(.segmented)
+                Picker("Cor de fundo", selection: $palette) {
+                    Text("Padrão").tag("Padrão")
+                    ForEach(palettes.keys.sorted(), id: \.self) { Text($0).tag($0) }
                 }
             }
             Section("Aparência") {
@@ -434,7 +478,7 @@ struct Search: View {
     }
 }
 
-let accentColors: [String: Color] = ["Rosa": .pink, "Verde": .green, "Azul": .blue, "Roxo": .purple, "Laranja": .orange]
+let accentColors: [String: Color] = ["Rosa": .pink, "Verde": .green, "Azul": .blue, "Roxo": .purple, "Laranja": .orange, "Vermelho": .red]
 
 struct Library: View {
     @Environment(Spotify.self) private var spotify
