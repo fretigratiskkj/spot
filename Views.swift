@@ -14,12 +14,14 @@ struct Cover: View {
 struct Backdrop: View {
     @Environment(Spotify.self) private var spotify
     @AppStorage("blurArt") private var blurArt = true
+    @AppStorage("blur") private var blur = 90.0
+    @AppStorage("strength") private var strength = 0.35
     var body: some View {
         ZStack {
             Color(red: 0.21, green: 0.2, blue: 0.25)
             if blurArt {
                 AsyncImage(url: spotify.now?.item?.album?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
-                    .blur(radius: 90).opacity(0.35)
+                    .blur(radius: blur).opacity(strength)
             }
         }.ignoresSafeArea()
     }
@@ -130,6 +132,14 @@ struct Profile: View {
     @Environment(Spotify.self) private var spotify
     @AppStorage("blurArt") private var blurArt = true
     @AppStorage("corner") private var corner = 10.0
+    @AppStorage("accent") private var accent = "Rosa"
+    @AppStorage("awake") private var awake = false
+    @AppStorage("blur") private var blur = 90.0
+    @AppStorage("strength") private var strength = 0.35
+    @AppStorage("grid") private var grid = false
+    @AppStorage("lyricSize") private var lyricSize = 22.0
+    @AppStorage("lyricOffset") private var lyricOffset = 0.0
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Form {
@@ -161,7 +171,26 @@ struct Profile: View {
             }
             Section("Aparência") {
                 Toggle("Capa desfocada no fundo", isOn: $blurArt)
+                LabeledContent("Desfoque") { Slider(value: $blur, in: 10...140) }
+                LabeledContent("Intensidade") { Slider(value: $strength, in: 0.05...0.8) }
                 LabeledContent("Cantos") { Slider(value: $corner, in: 0...24) }
+                Picker("Cor de destaque", selection: $accent) {
+                    ForEach(accentColors.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                }
+                Toggle("Biblioteca em grade", isOn: $grid)
+            }
+            Section("Letras") {
+                LabeledContent("Tamanho") { Slider(value: $lyricSize, in: 16...34, step: 2) }
+                Stepper("Ajuste de tempo: \(lyricOffset, specifier: "%+.1f") s", value: $lyricOffset, in: -5...5, step: 0.5)
+            }
+            Section("Tela e armazenamento") {
+                Toggle("Manter a tela ligada", isOn: $awake)
+                Button("Limpar cache de capas") { URLCache.shared.removeAllCachedResponses() }
+            }
+            Section {
+                Button("Abrir o Spotify") { if let url = URL(string: "spotify:") { openURL(url) } }
+            } header: { Text("Ajustes que ficam no Spotify") } footer: {
+                Text("Qualidade de áudio, economia de dados, downloads, equalizador, crossfade, privacidade e notificações.")
             }
             if let m = spotify.message { Text(m) }
         }
@@ -196,10 +225,112 @@ struct Search: View {
     }
 }
 
+let accentColors: [String: Color] = ["Rosa": .pink, "Verde": .green, "Azul": .blue, "Roxo": .purple, "Laranja": .orange]
+
 struct Library: View {
     @Environment(Spotify.self) private var spotify
+    @AppStorage("grid") private var grid = false
+    @State private var filter = ""
+    @State private var order = "Recentes"
+    @State private var text = ""
+    @State private var creating = false
+    @State private var newName = ""
+
+    private var items: [Item] {
+        var all: [Item] = []
+        if filter == "" || filter == "Playlists" {
+            all += spotify.playlists.map { Item(id: $0.uri, name: $0.name, detail: "Playlist • " + ($0.owner?.display_name ?? ""), url: $0.images?.first?.url) }
+        }
+        if filter == "" || filter == "Álbuns" {
+            all += spotify.albums.map { Item(id: $0.uri, name: $0.name, detail: "Álbum • " + ($0.artists?.first?.name ?? ""), url: $0.images?.first?.url) }
+        }
+        if filter == "" || filter == "Artistas" {
+            all += spotify.followed.map { Item(id: $0.uri, name: $0.name, detail: "Artista", url: $0.images?.first?.url, round: true) }
+        }
+        if !text.isEmpty { all = all.filter { $0.name.localizedCaseInsensitiveContains(text) || $0.detail.localizedCaseInsensitiveContains(text) } }
+        if order == "Alfabética" { return all.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
+        if order == "Criador" { return all.sorted { $0.detail < $1.detail } }
+        let played = spotify.recent.compactMap { $0.album?.uri }
+        return all.enumerated().sorted {
+            (played.firstIndex(of: $0.element.id) ?? Int.max, $0.offset) < (played.firstIndex(of: $1.element.id) ?? Int.max, $1.offset)
+        }.map(\.element)
+    }
+
     var body: some View {
         NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        ForEach(["Playlists", "Álbuns", "Artistas"], id: \.self) { name in
+                            Button(name) { filter = filter == name ? "" : name }
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .foregroundStyle(filter == name ? .black : .white)
+                                .background(filter == name ? Color.white : Color.white.opacity(0.12), in: .capsule)
+                        }
+                    }.buttonStyle(.plain)
+                    HStack {
+                        Menu {
+                            Picker("Ordem", selection: $order) {
+                                ForEach(["Recentes", "Alfabética", "Criador"], id: \.self) { Text($0).tag($0) }
+                            }
+                        } label: { Label(order, systemImage: "arrow.up.arrow.down").font(.subheadline.bold()) }
+                        Spacer()
+                        Button("Grade", systemImage: grid ? "list.bullet" : "square.grid.2x2") { grid.toggle() }.labelStyle(.iconOnly)
+                    }.foregroundStyle(.white)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: grid ? 3 : 1), spacing: 14) {
+                        if filter == "" || filter == "Playlists" {
+                            NavigationLink { Liked() } label: { cell(nil) }.buttonStyle(.plain)
+                        }
+                        ForEach(items) { item in
+                            if item.round {
+                                Button { Task { await spotify.play(context: item.id) } } label: { cell(item) }.buttonStyle(.plain)
+                            } else {
+                                NavigationLink { Detail(item: item) } label: { cell(item) }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }.padding(.horizontal)
+            }
+            .background { Backdrop() }
+            .navigationTitle("Sua Biblioteca")
+            .searchable(text: $text, prompt: "Buscar na biblioteca")
+            .toolbar { Button("Criar playlist", systemImage: "plus") { creating = true } }
+            .alert("Nova playlist", isPresented: $creating) {
+                TextField("Nome", text: $newName)
+                Button("Criar") { let name = newName; newName = ""; if !name.isEmpty { Task { await spotify.createPlaylist(name) } } }
+                Button("Cancelar", role: .cancel) {}
+            }
+            .refreshable { await spotify.load() }
+        }
+    }
+
+    /// item nil = Músicas curtidas
+    private func cell(_ item: Item?) -> some View {
+        let layout = grid ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Group {
+                if let item {
+                    Cover(url: item.url, radius: item.round ? 60 : 6)
+                } else {
+                    LinearGradient(colors: [.indigo, .mint.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .aspectRatio(1, contentMode: .fit)
+                        .overlay { Image(systemName: "heart.fill").font(.title3) }
+                        .clipShape(.rect(cornerRadius: 6))
+                }
+            }.frame(maxWidth: grid ? .infinity : 64)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item?.name ?? "Músicas curtidas").font(grid ? .footnote.bold() : .body.bold()).lineLimit(2)
+                Text(item?.detail ?? "Playlist").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if !grid { Spacer(minLength: 0) }
+        }.contentShape(.rect)
+    }
+}
+
+struct Liked: View {
+    @Environment(Spotify.self) private var spotify
+    var body: some View {
             List(Array(spotify.liked.enumerated()), id: \.offset) { index, track in
                 Button {
                     Task { await spotify.play(tracks: spotify.liked[index...].map(\.uri)) }
@@ -217,7 +348,6 @@ struct Library: View {
             .listStyle(.plain)
             .navigationTitle("Músicas curtidas")
             .refreshable { await spotify.load() }
-        }
     }
 }
 
@@ -333,19 +463,21 @@ struct Detail: View {
 struct LyricsView: View {
     @Environment(Spotify.self) private var spotify
     @State private var lines: [Line] = []
+    @AppStorage("lyricSize") private var lyricSize = 22.0
+    @AppStorage("lyricOffset") private var lyricOffset = 0.0
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.3)) { time in
             let playing = spotify.now?.is_playing == true
             let position = Double(spotify.now?.progress_ms ?? 0) / 1000
-                + (playing ? time.date.timeIntervalSince(spotify.fetched) : 0)
+                + (playing ? time.date.timeIntervalSince(spotify.fetched) : 0) + lyricOffset
             let current = lines.last { $0.time <= position }?.id
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
                         ForEach(lines) { line in
-                            Text(line.text).font(.title2.bold())
+                            Text(line.text).font(.system(size: lyricSize, weight: .bold))
                                 .opacity(line.id == current ? 1 : 0.35)
                                 .id(line.id)
                         }

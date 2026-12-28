@@ -4,7 +4,7 @@ import CryptoKit
 
 let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
-private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read"
+private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private"
 
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String }
@@ -13,7 +13,9 @@ struct Me: Decodable { let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]? }
 struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album? }
-struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]? }
+struct Owner: Decodable { let display_name: String? }
+struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
+struct Following: Decodable { let artists: Page<TopArtist> }
 struct Page<T: Decodable>: Decodable { let items: [T] }
 struct SavedAlbum: Decodable { let album: Album }
 struct SavedTrack: Decodable { let track: Track }
@@ -51,6 +53,7 @@ private enum Keychain {
     var now: Playback?
     var fetched = Date.now
     var me: Me?
+    var followed: [TopArtist] = []
     var recent: [Track] = []
     var artists: [TopArtist] = []
     var devices: [Device] = []
@@ -115,12 +118,13 @@ private enum Keychain {
 
     func load() async {
         do {
-            let a: Page<SavedAlbum> = try await get("me/albums?limit=30")
-            let p: Page<Playlist> = try await get("me/playlists?limit=30")
+            let a: Page<SavedAlbum> = try await get("me/albums?limit=50")
+            let p: Page<Playlist> = try await get("me/playlists?limit=50")
             let t: Page<SavedTrack> = try await get("me/tracks?limit=50")
             albums = a.items.map(\.album); playlists = p.items; liked = t.items.map(\.track)
             message = nil
             me = try? await get("me")
+            if let f: Following = try? await get("me/following?type=artist&limit=50") { followed = f.artists.items }
             if let r: Page<SavedTrack> = try? await get("me/player/recently-played?limit=30") {
                 var seen = Set<String>()
                 recent = r.items.map(\.track).filter { seen.insert($0.album?.uri ?? $0.uri).inserted }
@@ -139,6 +143,13 @@ private enum Keychain {
         var c = URLComponents(); c.queryItems = [.init(name: "q", value: text), .init(name: "type", value: "track"), .init(name: "limit", value: "10")]
         let found: Found? = try? await get("search?" + (c.percentEncodedQuery ?? ""))
         return found?.tracks.items ?? []
+    }
+
+    func createPlaylist(_ name: String) async {
+        do {
+            try await call("me/playlists", method: "POST", body: ["name": name, "public": false])
+            await load()
+        } catch { message = "Não deu para criar. Saia e entre de novo." }
     }
 
     func loadDevices() async {

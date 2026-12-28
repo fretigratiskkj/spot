@@ -4,7 +4,7 @@ import AuthenticationServices
 @main struct SpotApp: App {
     @State private var spotify = Spotify()
     var body: some Scene {
-        WindowGroup { Root().environment(spotify).tint(.pink).preferredColorScheme(.dark) }
+        WindowGroup { Root().environment(spotify).preferredColorScheme(.dark) }
     }
 }
 
@@ -12,16 +12,20 @@ struct Root: View {
     @Environment(Spotify.self) private var spotify
     @Environment(\.webAuthenticationSession) private var session
     @State private var showPlayer = false
+    @AppStorage("accent") private var accent = "Rosa"
+    @AppStorage("awake") private var awake = false
 
     var body: some View {
         if spotify.loggedIn {
             TabView {
                 Tab("Início", systemImage: "house.fill") { Home() }
-                Tab("Biblioteca", systemImage: "music.note.list") { Library() }
+                Tab("Sua Biblioteca", systemImage: "books.vertical.fill") { Library() }
                 Tab(role: .search) { Search() }
             }
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
             .tabBarMinimizeBehavior(.onScrollDown)
+            .tint(accentColors[accent] ?? .pink)
+            .onChange(of: awake, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
             .sheet(isPresented: $showPlayer) { NowPlaying().presentationDragIndicator(.visible) }
             .task {
                 await spotify.load()
