@@ -118,7 +118,7 @@ struct Home: View {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
                         if item.round {
-                            Button { Task { await spotify.play(context: item.id) } } label: { card(item) }.buttonStyle(.plain)
+                            NavigationLink { ArtistView(item: item) } label: { card(item) }.buttonStyle(.plain)
                         } else {
                             NavigationLink { Detail(item: item) } label: { card(item) }.buttonStyle(.plain)
                         }
@@ -297,7 +297,7 @@ struct Library: View {
                         }
                         ForEach(items) { item in
                             if item.round {
-                                Button { Task { await spotify.play(context: item.id) } } label: { cell(item) }.buttonStyle(.plain)
+                                NavigationLink { ArtistView(item: item) } label: { cell(item) }.buttonStyle(.plain)
                             } else {
                                 NavigationLink { Detail(item: item) } label: { cell(item) }.buttonStyle(.plain)
                             }
@@ -388,6 +388,7 @@ struct NowPlaying: View {
     @Environment(Spotify.self) private var spotify
     @State private var showLyrics = false
     @State private var zoom = false
+    @State private var artist: Item?
     var body: some View {
         let track = spotify.now?.item
         let art = track?.album?.images?.first?.url
@@ -406,7 +407,12 @@ struct NowPlaying: View {
             Button(showLyrics ? "Mostrar capa" : "Letra", systemImage: "quote.bubble") { showLyrics.toggle() }
             VStack(alignment: .leading) {
                 Text(track?.name ?? "Nada tocando").font(.title2.bold()).lineLimit(1)
-                Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").foregroundStyle(.secondary).lineLimit(1)
+                Button(track?.artists.map(\.name).joined(separator: ", ") ?? "") {
+                    if let first = track?.artists.first, let uri = first.uri {
+                        artist = Item(id: uri, name: first.name, detail: "Artista", url: spotify.followed.first { $0.uri == uri }?.images?.first?.url, round: true)
+                    }
+                }.buttonStyle(.plain).foregroundStyle(.secondary).lineLimit(1)
+                .sheet(item: $artist) { item in NavigationStack { ArtistView(item: item) } }
             }.frame(maxWidth: .infinity, alignment: .leading)
             ProgressView(value: min(Double(spotify.now?.progress_ms ?? 0), Double(track?.duration_ms ?? 1)),
                          total: Double(max(track?.duration_ms ?? 1, 1)))
@@ -669,5 +675,52 @@ struct CoverViewer: View {
             .overlay(alignment: .topLeading) {
                 Button("Fechar", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title2).padding(24)
             }
+    }
+}
+
+struct ArtistView: View {
+    @Environment(Spotify.self) private var spotify
+    let item: Item
+    @State private var songs: [Track] = []
+    @State private var albums: [Album] = []
+
+    var body: some View {
+        List {
+            VStack(spacing: 12) {
+                Cover(url: item.url, radius: 100).frame(width: 200)
+                Text(item.name).font(.largeTitle.bold())
+                Button("Tocar", systemImage: "play.fill") { Task { await spotify.play(context: item.id) } }
+                    .buttonStyle(.glassProminent)
+            }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
+            Section("Músicas") {
+                ForEach(songs, id: \.uri) { track in
+                    Button { Task { await spotify.play(tracks: [track.uri]) } } label: {
+                        HStack(spacing: 12) {
+                            Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 44)
+                            Text(track.name).lineLimit(1)
+                        }
+                    }.buttonStyle(.plain).listRowBackground(Color.clear).addToPlaylist(track)
+                }
+            }
+            Section("Álbuns e singles") {
+                ForEach(albums, id: \.uri) { album in
+                    NavigationLink {
+                        Detail(item: Item(id: album.uri, name: album.name, detail: item.name, url: album.images?.first?.url))
+                    } label: {
+                        HStack(spacing: 12) {
+                            Cover(url: album.images?.first?.url, radius: 6).frame(width: 56)
+                            Text(album.name).lineLimit(2)
+                        }
+                    }.listRowBackground(Color.clear)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .task {
+            albums = await spotify.albums(of: item.id)
+            songs = await spotify.search("artist:\"\(item.name)\"").filter { $0.artists.contains { $0.uri == item.id } }
+        }
     }
 }

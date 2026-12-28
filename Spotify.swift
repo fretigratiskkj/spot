@@ -7,7 +7,7 @@ private let redirect = "spotfreti://callback"
 private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload"
 
 struct Art: Decodable { let url: URL }
-struct Artist: Decodable { let name: String }
+struct Artist: Decodable { let name: String; let uri: String? }
 struct TopArtist: Decodable { let uri: String; let name: String; let images: [Art]? }
 struct Me: Decodable { let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
@@ -19,13 +19,13 @@ struct Following: Decodable { let artists: Page<TopArtist> }
 struct Page<T: Decodable>: Decodable { let items: [T] }
 struct SavedAlbum: Decodable { let album: Album }
 struct SavedTrack: Decodable { let track: Track }
-struct Playback: Decodable { let is_playing: Bool; let progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
+struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
 struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
 struct Entry: Decodable { let item: Track?; let track: Track? }
 private struct Lyrics: Decodable { let syncedLyrics: String? }
 struct Line: Identifiable { let id: Int; let time: Double; let text: String }
 struct Devices: Decodable { let devices: [Device] }
-private struct Token: Decodable { let access_token: String; let expires_in: Double; let refresh_token: String? }
+private struct Token: Decodable { let scope: String?; let access_token: String; let expires_in: Double; let refresh_token: String? }
 
 private enum Keychain {
     static let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrAccount: "spotify-refresh"]
@@ -52,6 +52,9 @@ private enum Keychain {
     var liked: [Track] = []
     var now: Playback?
     var fetched = Date.now
+    private var granted = ""
+    private var lastError = ""
+    private var hold = Date.distantPast
     var me: Me?
     var followed: [TopArtist] = []
     var recent: [Track] = []
@@ -68,7 +71,7 @@ private enum Keychain {
             .replacingOccurrences(of: "=", with: "")
         var c = URLComponents(string: "https://accounts.spotify.com/authorize")!
         c.queryItems = ["client_id": clientID, "response_type": "code", "redirect_uri": redirect,
-                        "scope": scopes, "code_challenge_method": "S256", "code_challenge": challenge]
+                        "scope": scopes, "code_challenge_method": "S256", "show_dialog": "true", "code_challenge": challenge]
             .map { URLQueryItem(name: $0.key, value: $0.value) }
         do {
             let back = try await session.authenticate(using: c.url!, callbackURLScheme: "spotfreti")
@@ -91,6 +94,7 @@ private enum Keychain {
         let (data, _) = try await URLSession.shared.data(for: r)
         let t = try JSONDecoder().decode(Token.self, from: data)
         access = t.access_token
+        if let scope = t.scope { granted = scope }
         expires = .now + t.expires_in - 60
         if let new = t.refresh_token { Keychain.save(new) }
     }
@@ -106,13 +110,20 @@ private enum Keychain {
         var r = URLRequest(url: URL(string: "https://api.spotify.com/v1/" + path)!)
         r.httpMethod = method
         r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
-        if let body { r.httpBody = try JSONSerialization.data(withJSONObject: body) }
+        if let body {
+            r.httpBody = try JSONSerialization.data(withJSONObject: body)
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         if let raw {
             r.httpBody = raw
             r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await URLSession.shared.data(for: r)
-        guard let code = (response as? HTTPURLResponse)?.statusCode, code < 300 else { throw URLError(.badServerResponse) }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            lastError = "\(code): \(String(decoding: data.prefix(160), as: UTF8.self))"
+            throw URLError(.badServerResponse)
+        }
         return data
     }
 
@@ -138,6 +149,7 @@ private enum Keychain {
     }
 
     func refresh() async {
+        if Date.now < hold { return }
         let sent = Date.now
         guard let data = try? await call("me/player") else { return }
         fetched = sent + Date.now.timeIntervalSince(sent) / 2
@@ -166,7 +178,8 @@ private enum Keychain {
             message = nil
             return true
         } catch {
-            message = "O Spotify não deixou editar. Só dá para mudar playlists suas; saia e entre de novo se for uma delas."
+            let need = ["playlist-modify-private", "playlist-modify-public", "ugc-image-upload"].filter { !granted.contains($0) }
+            message = need.isEmpty ? "O Spotify recusou a edição. Erro \(lastError)" : "Falta permissão. Toque em Sair e entre de novo."
             return false
         }
     }
@@ -179,13 +192,25 @@ private enum Keychain {
             message = "Capa enviada. Pode demorar um pouco para aparecer."
             return true
         } catch {
-            message = "Não deu para trocar a capa. A playlist precisa ser sua; saia e entre de novo."
+            let need = ["playlist-modify-private", "playlist-modify-public", "ugc-image-upload"].filter { !granted.contains($0) }
+            message = need.isEmpty ? "O Spotify recusou a capa. Erro \(lastError)" : "Falta permissão. Toque em Sair e entre de novo."
             return false
         }
     }
 
     func seek(_ seconds: Double) async {
-        await command("seek?position_ms=\(Int(max(0, seconds) * 1000))", method: "PUT")
+        let target = Int(max(0, seconds) * 1000)
+        now?.progress_ms = target
+        fetched = .now
+        hold = .now + 1.5
+        do { try await call("me/player/seek?position_ms=\(target)", method: "PUT") }
+        catch { hold = .distantPast; message = "Não deu para pular na música." }
+    }
+
+    func albums(of artist: String) async -> [Album] {
+        let id = artist.split(separator: ":").last.map(String.init) ?? ""
+        let page: Page<Album>? = try? await get("artists/\(id)/albums?include_groups=album,single&limit=10")
+        return page?.items ?? []
     }
 
     func loadDevices() async {
