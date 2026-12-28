@@ -61,6 +61,7 @@ private enum Keychain {
     var recent: [Track] = []
     var artists: [TopArtist] = []
     var devices: [Device] = []
+    var covers: [String: URL] = [:]
     var message: String?
     private var access = ""
     private var expires = Date.distantPast
@@ -160,6 +161,15 @@ private enum Keychain {
     func searchAll(_ text: String) async -> Results? {
         var c = URLComponents(); c.queryItems = [.init(name: "q", value: text), .init(name: "type", value: "track,artist,album,playlist"), .init(name: "limit", value: "10")]
         return try? await get("search?" + (c.percentEncodedQuery ?? ""))
+    }
+
+    /// Uma capa para cada cartão da busca. Carrega só uma vez.
+    func loadCovers(_ names: [String]) async {
+        for name in names where covers[name] == nil {
+            var c = URLComponents(); c.queryItems = [.init(name: "q", value: name), .init(name: "type", value: "album"), .init(name: "limit", value: "1")]
+            let found: Results? = try? await get("search?" + (c.percentEncodedQuery ?? ""))
+            if let url = found?.albums?.items.first?.images?.first?.url { covers[name] = url }
+        }
     }
 
     func search(_ text: String) async -> [Track] {

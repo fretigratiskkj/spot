@@ -19,8 +19,8 @@ struct Root: View {
         if spotify.loggedIn {
             TabView {
                 Tab("Início", systemImage: "house.fill") { Home() }
+                Tab("Buscar", systemImage: "magnifyingglass") { Search() }
                 Tab("Sua Biblioteca", systemImage: "books.vertical.fill") { Library() }
-                Tab(role: .search) { Search() }
             }
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
             .tabBarMinimizeBehavior(.onScrollDown)
