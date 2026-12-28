@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import CoreImage
 
 struct Cover: View {
     let url: URL?
@@ -624,60 +625,317 @@ struct MiniPlayer: View {
 
 struct NowPlaying: View {
     @Environment(Spotify.self) private var spotify
-    @State private var showLyrics = false
+    @Environment(\.dismiss) private var dismiss
     @State private var zoom = false
+    @State private var fullLyrics = false
+    @State private var showQueue = false
     @State private var artist: Item?
+    @State private var lines: [Line] = []
+    @State private var saved = false
+    @State private var info: TopArtist?
+    @State private var following = false
+    @State private var tone = Color(white: 0.25)
+    @State private var card = Color(white: 0.35)
+    @State private var compact = false
+
+    private var track: Track? { spotify.now?.item }
+    private var art: URL? { track?.album?.images?.first?.url }
+    private var playing: Bool { spotify.now?.is_playing == true }
+
     var body: some View {
-        let track = spotify.now?.item
-        let art = track?.album?.images?.first?.url
-        let playing = spotify.now?.is_playing == true
-        VStack(spacing: 28) {
-            if showLyrics {
-                LyricsView()
-            } else {
-              Cover(url: art, radius: 16)
-                .onTapGesture { zoom = true }
-                .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
-                .scaleEffect(playing ? 1 : 0.82)
-                .shadow(radius: 24, y: 12)
-                .animation(.spring(duration: 0.45), value: playing)
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 20) {
+                topBar
+                Cover(url: art, radius: 8)
+                    .onTapGesture { zoom = true }
+                    .shadow(radius: 24, y: 12)
+                    .padding(.vertical, 12)
+                currentLine
+                titleRow
+                SeekBar()
+                controls
+                bottomRow
+                if let m = spotify.message { Text(m).font(.footnote) }
+                if !lines.isEmpty { lyricsCard }
+                if info != nil { aboutCard }
+                if track != nil { creditsCard }
             }
-            Button(showLyrics ? "Mostrar capa" : "Letra", systemImage: "quote.bubble") { showLyrics.toggle() }
-            VStack(alignment: .leading) {
-                Text(track?.name ?? "Nada tocando").font(.title2.bold()).lineLimit(1)
-                Button(track?.artists.map(\.name).joined(separator: ", ") ?? "") {
-                    if let first = track?.artists.first, let uri = first.uri {
-                        artist = Item(id: uri, name: first.name, detail: "Artista", url: spotify.followed.first { $0.uri == uri }?.images?.first?.url, round: true)
-                    }
-                }.buttonStyle(.plain).foregroundStyle(.secondary).lineLimit(1)
-                .sheet(item: $artist) { item in NavigationStack { ArtistView(item: item) } }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            SeekBar()
-            GlassEffectContainer {
-                HStack(spacing: 24) {
-                    control("backward.fill", "Anterior") { await spotify.command("previous") }
-                    control(playing ? "pause.fill" : "play.fill", playing ? "Pausar" : "Tocar") {
-                        if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() }
-                    }
-                    control("forward.fill", "Próxima") { await spotify.command("next") }
-                }
-            }
-            if let m = spotify.message { Text(m).font(.footnote) }
+            .padding(.horizontal, 24).padding(.bottom, 30)
         }
-        .padding(28)
-        .frame(maxHeight: .infinity)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 520 } action: { _, value in
+            withAnimation(.easeInOut(duration: 0.2)) { compact = value }
+        }
+        .overlay(alignment: .top) { if compact { compactBar } }
         .background {
-            AsyncImage(url: art) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
-                .blur(radius: 70).opacity(0.55).ignoresSafeArea()
+            LinearGradient(stops: [.init(color: tone, location: 0), .init(color: Color(white: 0.07), location: 1)],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
         }
-        .tint(.primary)
+        .foregroundStyle(.white).tint(.white)
+        .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
+        .sheet(isPresented: $fullLyrics) {
+            VStack { LyricsView(); SeekBar() }.padding(24).presentationBackground(tone).presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showQueue) { QueueView() }
+        .sheet(item: $artist) { item in NavigationStack { ArtistView(item: item) } }
+        .task(id: track?.uri) { await loadTrack() }
+        .task(id: track?.artists.first?.uri) {
+            info = nil; following = false
+            guard let uri = track?.artists.first?.uri else { return }
+            let found = await spotify.artist(uri)
+            let follows = await spotify.isSaved(uri)
+            if Task.isCancelled { return }
+            info = found; following = follows
+        }
+        .task(id: art) {
+            guard let art, let color = await averageColor(art), !Task.isCancelled else { return }
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            withAnimation {
+                tone = Color(hue: h, saturation: s, brightness: min(b, 0.5))
+                card = Color(hue: h, saturation: min(1, s * 1.2), brightness: min(max(b, 0.45), 0.7))
+            }
+        }
     }
 
-    private func control(_ icon: String, _ label: String, action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
-            Image(systemName: icon).font(.title).frame(width: 48, height: 48)
+    private func loadTrack() async {
+        lines = []; saved = false
+        guard let track else { return }
+        let liked = await spotify.isSaved(track.uri)
+        if Task.isCancelled { return }
+        saved = liked
+        let found = await spotify.lyrics(for: track)
+        if !Task.isCancelled { lines = found }
+    }
+
+    private func position(at date: Date) -> Double {
+        spotify.position(at: date) + UserDefaults.standard.double(forKey: "lyricOffset")
+    }
+
+    private func openArtist() {
+        guard let first = track?.artists.first, let uri = first.uri else { return }
+        artist = Item(id: uri, name: first.name, detail: "Artista", url: info?.images?.first?.url, round: true)
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button("Fechar", systemImage: "chevron.down") { dismiss() }
+            Spacer()
+            Menu {
+                if let track {
+                    Menu("Adicionar à playlist", systemImage: "text.badge.plus") {
+                        ForEach(spotify.playlists, id: \.uri) { list in
+                            Button(list.name) { Task { await spotify.edit(list.uri, "/items", method: "POST", body: ["uris": [track.uri]]) } }
+                        }
+                    }
+                    Button("Ver artista", systemImage: "person") { openArtist() }
+                }
+            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel(label)
+        .labelStyle(.iconOnly).font(.title3.bold()).padding(.top, 16)
+    }
+
+    private var currentLine: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { time in
+            let now = position(at: time.date)
+            Text(lines.last { $0.time <= now }?.text ?? " ")
+                .font(.headline).lineLimit(2)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+    }
+
+    private var titleRow: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track?.name ?? "Nada tocando").font(.title2.bold()).lineLimit(1)
+                Button(track?.artists.map(\.name).joined(separator: ", ") ?? "") { openArtist() }
+                    .foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+            }
+            Spacer()
+            Button(saved ? "Remover das curtidas" : "Curtir", systemImage: saved ? "checkmark.circle.fill" : "plus.circle") {
+                guard let uri = track?.uri else { return }
+                let wanted = !saved
+                Task { if await spotify.setSaved(uri, wanted), track?.uri == uri { saved = wanted } }
+            }
+            .labelStyle(.iconOnly).font(.title).foregroundStyle(saved ? .green : .white)
+        }
+    }
+
+    private var controls: some View {
+        let shuffle = spotify.now?.shuffle_state == true
+        let mode = spotify.now?.repeat_state ?? "off"
+        return HStack {
+            Button("Aleatório", systemImage: "shuffle") { Task { await spotify.setting("/shuffle?state=\(!shuffle)") } }
+                .font(.title3).foregroundStyle(shuffle ? .green : .white)
+            Spacer()
+            Button("Anterior", systemImage: "backward.end.fill") { Task { await spotify.previous() } }.font(.title)
+            Spacer()
+            Button {
+                Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
+            } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").font(.title).foregroundStyle(.black)
+                    .frame(width: 68, height: 68).background(.white, in: .circle)
+            }.accessibilityLabel(playing ? "Pausar" : "Tocar")
+            Spacer()
+            Button("Próxima", systemImage: "forward.end.fill") { Task { await spotify.command("next") } }.font(.title)
+            Spacer()
+            Button("Repetir", systemImage: mode == "track" ? "repeat.1" : "repeat") {
+                let next = mode == "off" ? "context" : mode == "context" ? "track" : "off"
+                Task { await spotify.setting("/repeat?state=\(next)") }
+            }.font(.title3).foregroundStyle(mode == "off" ? .white : .green)
+        }
+        .labelStyle(.iconOnly).buttonStyle(.plain)
+    }
+
+    private var bottomRow: some View {
+        HStack(spacing: 28) {
+            Menu {
+                ForEach(spotify.devices, id: \.id) { device in
+                    Button(device.name, systemImage: device.is_active ? "checkmark" : "hifispeaker") {
+                        guard let id = device.id else { return }
+                        Task { await spotify.setting("", body: ["device_ids": [id]]) }
+                    }
+                }
+                Button("Atualizar lista", systemImage: "arrow.clockwise") { Task { await spotify.loadDevices() } }
+            } label: { Image(systemName: "hifispeaker.and.homepod") }
+            Spacer()
+            if let id = track?.uri.split(separator: ":").last, let url = URL(string: "https://open.spotify.com/track/\(id)") {
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+            }
+            Button("Fila", systemImage: "list.bullet") { showQueue = true }.labelStyle(.iconOnly)
+        }
+        .font(.title3).buttonStyle(.plain)
+        .task { await spotify.loadDevices() }
+    }
+
+    private var lyricsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Letra").font(.headline)
+                Spacer()
+                ShareLink(item: lines.map(\.text).joined(separator: "\n")) { Image(systemName: "square.and.arrow.up") }
+                    .buttonStyle(.glass).buttonBorderShape(.circle)
+                Button("Expandir", systemImage: "arrow.up.left.and.arrow.down.right") { fullLyrics = true }
+                    .labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle)
+            }
+            TimelineView(.periodic(from: .now, by: 0.25)) { time in
+                let now = position(at: time.date)
+                let current = lines.lastIndex { $0.time <= now } ?? -1
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                                Text(line.text.isEmpty ? "•••" : line.text)
+                                    .font(.title2.bold())
+                                    .foregroundStyle(index <= current ? .white : .black)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id(index)
+                            }
+                        }
+                    }
+                    .scrollDisabled(true)
+                    .onChange(of: current, initial: true) { _, index in
+                        withAnimation { proxy.scrollTo(max(0, index), anchor: .center) }
+                    }
+                }
+            }
+            .frame(height: 260)
+            .contentShape(.rect)
+            .onTapGesture { fullLyrics = true }
+        }
+        .padding(18)
+        .background(card, in: .rect(cornerRadius: 16))
+    }
+
+    private var aboutCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.gray.opacity(0.2)
+                .frame(height: 240)
+                .overlay { AsyncImage(url: info?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
+                .overlay(alignment: .topLeading) { Text("Sobre o artista").font(.headline).shadow(radius: 6).padding(18) }
+                .clipped()
+                .contentShape(.rect)
+                .onTapGesture { openArtist() }
+            HStack {
+                Text(info?.name ?? "").font(.title3.bold())
+                Spacer()
+                followButton
+            }.padding(18)
+        }
+        .background(Color(white: 0.16))
+        .clipShape(.rect(cornerRadius: 16))
+    }
+
+    private var followButton: some View {
+        Button(following ? "Seguindo" : "Seguir") {
+            guard let uri = track?.artists.first?.uri else { return }
+            let wanted = !following
+            Task { if await spotify.setSaved(uri, wanted), track?.artists.first?.uri == uri { following = wanted } }
+        }
+        .font(.footnote.bold())
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .overlay { Capsule().stroke(.white.opacity(0.4)) }
+        .buttonStyle(.plain)
+    }
+
+    private var creditsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Créditos").font(.headline)
+            ForEach(Array((track?.artists ?? []).enumerated()), id: \.offset) { index, person in
+                VStack(alignment: .leading) {
+                    Text(person.name).bold()
+                    Text(index == 0 ? "Artista principal" : "Participação").font(.footnote).foregroundStyle(.white.opacity(0.6))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(Color(white: 0.16), in: .rect(cornerRadius: 16))
+    }
+
+    private var compactBar: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(track?.name ?? "").font(.subheadline.bold()).lineLimit(1)
+                Text(track?.artists.first?.name ?? "").font(.footnote).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+            }
+            Spacer()
+            Button(playing ? "Pausar" : "Tocar", systemImage: playing ? "pause.fill" : "play.fill") {
+                Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
+            }.labelStyle(.iconOnly).font(.title2).buttonStyle(.plain)
+        }
+        .padding(.horizontal, 24).padding(.vertical, 12)
+        .background(tone)
+    }
+
+    private func averageColor(_ url: URL) async -> UIColor? {
+        guard let (data, _) = try? await URLSession.shared.data(from: url), let image = CIImage(data: data),
+              let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: image, kCIInputExtentKey: CIVector(cgRect: image.extent)]),
+              let output = filter.outputImage else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        return UIColor(red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[2]) / 255, alpha: 1)
+    }
+}
+
+struct QueueView: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var tracks: [Track]?
+    var body: some View {
+        NavigationStack {
+            List {
+                if tracks == nil { ProgressView() }
+                else if tracks?.isEmpty == true { Text("Nada na fila.") }
+                ForEach(Array((tracks ?? []).enumerated()), id: \.offset) { _, track in
+                    VStack(alignment: .leading) {
+                        Text(track.name).lineLimit(1)
+                        Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("A seguir")
+            .task { tracks = await spotify.queue() }
+        }
     }
 }
 
@@ -981,45 +1239,245 @@ struct ArtistView: View {
     let item: Item
     @State private var songs: [Track] = []
     @State private var albums: [Album] = []
+    @State private var appears: [Album] = []
+    @State private var info: TopArtist?
+    @State private var following = false
+    @State private var loading = true
+    @State private var allSongs = false
+    @State private var allAlbums = false
+    @State private var filter = "Tudo"
+    @State private var scrolled = false
+
+    private var photo: URL? { info?.images?.first?.url ?? item.url }
+    private var liked: [Track] { spotify.liked.filter { $0.artists.contains { $0.uri == item.id } } }
+    private var releases: [Album] {
+        albums.filter {
+            let ep = $0.album_type == "single" && ($0.total_tracks ?? 0) >= 4
+            switch filter {
+            case "Álbuns": return $0.album_type == "album"
+            case "Singles": return $0.album_type == "single" && !ep
+            case "EPs": return ep
+            default: return true
+            }
+        }
+    }
 
     var body: some View {
-        List {
-            VStack(spacing: 12) {
-                Cover(url: item.url, radius: 100).frame(width: 200)
-                Text(item.name).font(.largeTitle.bold())
-                Button("Tocar", systemImage: "play.fill") { Task { await spotify.play(context: item.id) } }
-                    .buttonStyle(.glassProminent)
-            }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
-            Section("Músicas") {
-                ForEach(songs, id: \.uri) { track in
-                    Button { Task { await spotify.play(tracks: [track.uri]) } } label: {
-                        HStack(spacing: 12) {
-                            Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 44)
-                            Text(track.name).lineLimit(1)
-                        }
-                    }.buttonStyle(.plain).listRowBackground(Color.clear).addToPlaylist(track)
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                hero
+                VStack(alignment: .leading, spacing: 18) {
+                    actions
+                    if let m = spotify.message { Text(m).font(.footnote) }
+                    if let latest = albums.first { banner(latest) }
+                    if !liked.isEmpty { likedRow }
+                    if loading { ProgressView().frame(maxWidth: .infinity) }
+                    if !songs.isEmpty { popular }
+                    if !albums.isEmpty { discography }
+                    if !appears.isEmpty { appearances }
+                    about
+                }.padding(.horizontal)
+            }.padding(.bottom, 24)
+        }
+        .ignoresSafeArea(edges: .top)
+        .background { Color(white: 0.07).ignoresSafeArea() }
+        .foregroundStyle(.white)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 300 } action: { _, value in scrolled = value }
+        .navigationTitle(scrolled ? item.name : "")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        info = await spotify.artist(item.id)
+        following = await spotify.isSaved(item.id)
+        albums = await spotify.albums(of: item.id, groups: "album,single", pages: 5)
+            .sorted { ($0.release_date ?? "") > ($1.release_date ?? "") }
+        let query = "artist:\"\(item.name)\""
+        var found = await spotify.search(query)
+        if found.count == 10 { found += await spotify.search(query, offset: 10) }
+        songs = found.filter { $0.artists.contains { $0.uri == item.id } }
+        appears = await spotify.albums(of: item.id, groups: "appears_on", pages: 1)
+        loading = false
+    }
+
+    private var hero: some View {
+        Color.gray.opacity(0.2)
+            .frame(height: 430)
+            .overlay { AsyncImage(url: photo) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
+            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom) }
+            .overlay(alignment: .bottomLeading) {
+                Text(item.name).font(.system(size: 52, weight: .heavy)).lineLimit(2).minimumScaleFactor(0.5).padding()
             }
-            Section("Álbuns e singles") {
-                ForEach(albums, id: \.uri) { album in
-                    NavigationLink {
-                        Detail(item: Item(id: album.uri, name: album.name, detail: item.name, url: album.images?.first?.url))
-                    } label: {
-                        HStack(spacing: 12) {
-                            Cover(url: album.images?.first?.url, radius: 6).frame(width: 56)
-                            Text(album.name).lineLimit(2)
+            .clipped()
+    }
+
+    private var actions: some View {
+        HStack(spacing: 20) {
+            followButton
+            if let url = URL(string: "https://open.spotify.com/artist/" + (item.id.split(separator: ":").last.map(String.init) ?? "")) {
+                Menu {
+                    ShareLink("Compartilhar", item: url)
+                    Link("Abrir no Spotify", destination: url)
+                } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
+            }
+            Spacer()
+            Button("Aleatório", systemImage: "shuffle") {
+                Task { await spotify.play(context: item.id); await spotify.setting("/shuffle?state=true") }
+            }.labelStyle(.iconOnly).font(.title2)
+            Button { Task { await spotify.play(context: item.id) } } label: {
+                Image(systemName: "play.fill").font(.title2).foregroundStyle(.black)
+                    .frame(width: 58, height: 58).background(.green, in: .circle)
+            }.accessibilityLabel("Tocar")
+        }.buttonStyle(.plain)
+    }
+
+    private var followButton: some View {
+        Button(following ? "Seguindo" : "Seguir") {
+            let wanted = !following
+            Task { if await spotify.setSaved(item.id, wanted) { following = wanted } }
+        }
+        .font(.footnote.bold())
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .overlay { Capsule().stroke(.white.opacity(0.4)) }
+        .buttonStyle(.plain)
+    }
+
+    private func detail(_ album: Album) -> Item {
+        Item(id: album.uri, name: album.name, detail: item.name, url: album.images?.first?.url)
+    }
+
+    private func banner(_ album: Album) -> some View {
+        NavigationLink { Detail(item: detail(album)) } label: {
+            HStack(spacing: 12) {
+                Cover(url: album.images?.first?.url, radius: 4).frame(width: 40)
+                Text(album.album_type == "album" ? "Ouça o novo álbum" : "Ouça o novo lançamento").font(.subheadline.bold())
+                Spacer()
+                Image(systemName: "chevron.right")
+            }
+            .padding(10)
+            .background(Color(white: 0.16), in: .rect(cornerRadius: 8))
+        }.buttonStyle(.plain)
+    }
+
+    private var likedRow: some View {
+        NavigationLink {
+            List(Array(liked.enumerated()), id: \.offset) { index, track in
+                Button(track.name) { Task { await spotify.play(tracks: liked[index...].prefix(100).map(\.uri)) } }
+                    .buttonStyle(.plain)
+            }.navigationTitle("Você curtiu")
+        } label: {
+            HStack(spacing: 14) {
+                Cover(url: photo, radius: 30).frame(width: 60)
+                    .overlay(alignment: .bottomTrailing) { Image(systemName: "heart.fill").foregroundStyle(.green) }
+                VStack(alignment: .leading) {
+                    Text("Você curtiu").font(.headline)
+                    Text("\(liked.count) músicas • \(Set(liked.compactMap { $0.album?.uri }).count) lançamentos")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }.contentShape(.rect)
+        }.buttonStyle(.plain)
+    }
+
+    private var popular: some View {
+        let likedURIs = Set(liked.map(\.uri))
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("Populares").font(.title2.bold())
+            ForEach(Array(songs.prefix(allSongs ? songs.count : 5).enumerated()), id: \.offset) { index, track in
+                Button { Task { await spotify.play(tracks: songs[index...].map(\.uri)) } } label: {
+                    HStack(spacing: 12) {
+                        Text("\(index + 1)").font(.footnote).frame(width: 18)
+                        Cover(url: track.album?.images?.first?.url, radius: 4).frame(width: 48)
+                        Text(track.name).lineLimit(1)
+                            .foregroundStyle(spotify.now?.item?.uri == track.uri ? .green : .white)
+                        Spacer(minLength: 0)
+                        if likedURIs.contains(track.uri) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                    }.contentShape(.rect)
+                }.buttonStyle(.plain).addToPlaylist(track)
+            }
+            if songs.count > 5 { pill(allSongs ? "Mostrar menos" : "Mostrar mais") { allSongs.toggle() } }
+        }
+    }
+
+    private var discography: some View {
+        let list = releases
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("Lançamentos").font(.title2.bold())
+            HStack {
+                ForEach(["Tudo", "Álbuns", "Singles", "EPs"], id: \.self) { name in
+                    Button(name) { filter = name; allAlbums = false }
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .foregroundStyle(filter == name ? .black : .white)
+                        .background(filter == name ? Color.green : Color.white.opacity(0.1), in: .capsule)
+                }
+            }.buttonStyle(.plain)
+            if list.isEmpty { Text("Nada por aqui.").foregroundStyle(.secondary) }
+            ForEach(list.prefix(allAlbums ? list.count : 4), id: \.uri) { album in
+                NavigationLink { Detail(item: detail(album)) } label: {
+                    HStack(spacing: 14) {
+                        Cover(url: album.images?.first?.url, radius: 6).frame(width: 90)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if album.uri == albums.first?.uri { Text("Último lançamento").font(.footnote).foregroundStyle(.secondary) }
+                            Text(album.name).bold().lineLimit(2)
+                            Text((album.album_type == "album" ? "Álbum" : (album.total_tracks ?? 0) >= 4 ? "EP" : "Single")
+                                 + " • " + String((album.release_date ?? "").prefix(4)))
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
-                    }.listRowBackground(Color.clear)
+                        Spacer(minLength: 0)
+                    }.contentShape(.rect)
+                }.buttonStyle(.plain)
+            }
+            if list.count > 4 { pill(allAlbums ? "Mostrar menos" : "Ver discografia") { allAlbums.toggle() } }
+        }
+    }
+
+    private var appearances: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Aparece em").font(.title2.bold())
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(appears, id: \.uri) { album in
+                        NavigationLink { Detail(item: detail(album)) } label: {
+                            VStack(alignment: .leading) {
+                                Cover(url: album.images?.first?.url, radius: 6)
+                                Text(album.name).font(.subheadline.bold()).lineLimit(1)
+                                Text(album.artists?.first?.name ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }.frame(width: 150)
+                        }.buttonStyle(.plain)
+                    }
                 }
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background { Backdrop() }
-        .task {
-            albums = await spotify.albums(of: item.id)
-            songs = await spotify.search("artist:\"\(item.name)\"").filter { $0.artists.contains { $0.uri == item.id } }
+    }
+
+    private var about: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sobre").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 0) {
+                Color.gray.opacity(0.2)
+                    .frame(height: 280)
+                    .overlay { AsyncImage(url: photo) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
+                    .clipped()
+                HStack {
+                    Text(item.name).font(.title3.bold())
+                    Spacer()
+                    followButton
+                }.padding(18)
+            }
+            .background(Color(white: 0.16))
+            .clipShape(.rect(cornerRadius: 16))
         }
+    }
+
+    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.footnote.bold())
+            .padding(.horizontal, 20).padding(.vertical, 10)
+            .overlay { Capsule().stroke(.white.opacity(0.4)) }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -1042,11 +1500,10 @@ struct SeekBar: View {
                         Task { await spotify.seek(target); dragged = nil }
                     }
                 }
-                .sliderThumbVisibility(.hidden)
                 HStack {
                     Text(clock(position))
                     Spacer()
-                    Text(clock(total))
+                    Text("-" + clock(max(0, total - position)))
                 }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }

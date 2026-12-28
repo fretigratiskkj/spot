@@ -26,7 +26,7 @@ struct Root: View {
             .tabBarMinimizeBehavior(.onScrollDown)
             .tint(accentColors[accent] ?? .pink)
             .onChange(of: awake, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
-            .sheet(isPresented: $showPlayer) { NowPlaying().presentationDragIndicator(.visible) }
+            .sheet(isPresented: $showPlayer) { NowPlaying() }
             .task {
                 await spotify.load()
                 while !Task.isCancelled {

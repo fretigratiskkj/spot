@@ -4,7 +4,7 @@ import CryptoKit
 
 let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
-private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload"
+private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload user-library-modify user-follow-modify"
 
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String; let uri: String? }
@@ -12,7 +12,7 @@ struct TopArtist: Decodable { let uri: String; let name: String; let images: [Ar
 struct Me: Decodable { let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
 struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
-struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]? }
+struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
 struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album? }
 struct Owner: Decodable { let display_name: String? }
 struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
@@ -23,6 +23,7 @@ struct SavedTrack: Decodable { let track: Track }
 struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
 struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
 struct Entry: Decodable { let item: Track?; let track: Track? }
+private struct Queue: Decodable { let queue: [Track] }
 private struct Lyrics: Decodable { let syncedLyrics: String? }
 struct Line: Identifiable { let id: Int; let time: Double; let text: String }
 struct Devices: Decodable { let devices: [Device] }
@@ -203,8 +204,8 @@ private enum Keychain {
         }
     }
 
-    func search(_ text: String) async -> [Track] {
-        var c = URLComponents(); c.queryItems = [.init(name: "q", value: text), .init(name: "type", value: "track"), .init(name: "limit", value: "10")]
+    func search(_ text: String, offset: Int = 0) async -> [Track] {
+        var c = URLComponents(); c.queryItems = [.init(name: "q", value: text), .init(name: "type", value: "track"), .init(name: "limit", value: "10"), .init(name: "offset", value: String(offset))]
         let found: Found? = try? await get("search?" + (c.percentEncodedQuery ?? ""))
         return found?.tracks.items ?? []
     }
@@ -245,6 +246,40 @@ private enum Keychain {
         }
     }
 
+    func position(at date: Date = .now) -> Double {
+        Double(now?.progress_ms ?? 0) / 1000 + (now?.is_playing == true ? max(0, date.timeIntervalSince(fetched)) : 0)
+    }
+
+    /// Depois de 10 segundos, "voltar" recomeça a música. Antes disso, vai para a anterior.
+    func previous() async {
+        if position() > 10 { await seek(0) } else { await command("previous") }
+    }
+
+    func isSaved(_ uri: String) async -> Bool {
+        let found: [Bool]? = try? await get("me/library/contains?uris=" + uri)
+        return found?.first ?? false
+    }
+
+    func setSaved(_ uri: String, _ save: Bool) async -> Bool {
+        do {
+            try await call("me/library?uris=" + uri, method: save ? "PUT" : "DELETE")
+            message = nil
+            return true
+        } catch {
+            message = "Não deu. Toque em Sair nas configurações e entre de novo."
+            return false
+        }
+    }
+
+    func artist(_ uri: String) async -> TopArtist? {
+        try? await get("artists/" + (uri.split(separator: ":").last.map(String.init) ?? ""))
+    }
+
+    func queue() async -> [Track] {
+        let found: Queue? = try? await get("me/player/queue")
+        return found?.queue ?? []
+    }
+
     func seek(_ seconds: Double) async {
         let target = Int(max(0, seconds) * 1000)
         now?.progress_ms = target
@@ -254,10 +289,15 @@ private enum Keychain {
         catch { hold = .distantPast; message = "Não deu para pular na música." }
     }
 
-    func albums(of artist: String) async -> [Album] {
+    func albums(of artist: String, groups: String, pages: Int) async -> [Album] {
         let id = artist.split(separator: ":").last.map(String.init) ?? ""
-        let page: Page<Album>? = try? await get("artists/\(id)/albums?include_groups=album,single&limit=10")
-        return page?.items ?? []
+        var all: [Album] = []
+        for page in 0..<pages {
+            let found: Page<Album>? = try? await get("artists/\(id)/albums?include_groups=\(groups)&limit=10&offset=\(page * 10)")
+            all += found?.items ?? []
+            if (found?.items.count ?? 0) < 10 { break }
+        }
+        return all
     }
 
     func loadDevices() async {
