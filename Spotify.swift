@@ -4,7 +4,7 @@ import CryptoKit
 
 let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
-private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload user-library-modify user-follow-modify"
+private let scopes = "user-read-playback-position user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload user-library-modify user-follow-modify"
 
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String; let uri: String? }
@@ -13,7 +13,25 @@ struct Me: Decodable { let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
 struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
-struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album?; let explicit: Bool? }
+struct Track: Decodable {
+    let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album?; let explicit: Bool?
+    private enum Keys: String, CodingKey { case uri, name, duration_ms, artists, album, explicit, show }
+    /// Episódios não têm artistas nem álbum: o programa ocupa o lugar dos dois.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        uri = try c.decode(String.self, forKey: .uri)
+        name = try c.decode(String.self, forKey: .name)
+        duration_ms = try c.decode(Int.self, forKey: .duration_ms)
+        explicit = try c.decodeIfPresent(Bool.self, forKey: .explicit)
+        let show = try c.decodeIfPresent(Album.self, forKey: .show)
+        album = try c.decodeIfPresent(Album.self, forKey: .album) ?? show
+        artists = try c.decodeIfPresent([Artist].self, forKey: .artists) ?? show.map { [Artist(name: $0.name, uri: nil)] } ?? []
+    }
+}
+struct Show: Decodable { let id: String; let name: String; let publisher: String?; let images: [Art]? }
+struct SavedShow: Decodable { let show: Show }
+struct Resume: Decodable { let resume_position_ms: Int; let fully_played: Bool }
+struct Episode: Decodable { let uri: String; let name: String; let duration_ms: Int; let release_date: String?; let images: [Art]?; let resume_point: Resume? }
 struct Owner: Decodable { let display_name: String? }
 struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
 struct Following: Decodable { let artists: Page<TopArtist> }
@@ -188,7 +206,7 @@ private enum Keychain {
     func refresh() async {
         if Date.now < hold { return }
         let sent = Date.now
-        guard let data = try? await call("me/player") else { return }
+        guard let data = try? await call("me/player?additional_types=episode") else { return }
         fetched = sent + Date.now.timeIntervalSince(sent) / 2
         now = data.isEmpty ? nil : try? JSONDecoder().decode(Playback.self, from: data)
     }
@@ -205,6 +223,23 @@ private enum Keychain {
             let found: Results? = try? await get("search?" + (c.percentEncodedQuery ?? ""))
             if let url = found?.albums?.items.first?.images?.first?.url { covers[name] = url }
         }
+    }
+
+    func shows() async -> [Show]? {
+        let page: Page<SavedShow>? = try? await get("me/shows?limit=50")
+        return page?.items.map(\.show)
+    }
+
+    func episodes(of show: String) async -> [Episode]? {
+        let page: Page<Episode?>? = try? await get("shows/\(show)/episodes?limit=50")
+        return page?.items.compactMap { $0 }
+    }
+
+    /// Continua de onde parou; um episódio já terminado recomeça.
+    func play(_ episode: Episode) async {
+        let point = episode.resume_point
+        let start = point?.fully_played == true ? 0 : point?.resume_position_ms ?? 0
+        await command("play", method: "PUT", body: ["uris": [episode.uri], "position_ms": start])
     }
 
     func search(_ text: String, offset: Int = 0) async -> [Track] {
@@ -332,6 +367,7 @@ private enum Keychain {
 
     /// Letras sincronizadas do LRCLIB (serviço aberto, separado do Spotify).
     func lyrics(for track: Track) async -> [Line] {
+        if track.uri.contains(":episode:") { return [] }
         let base: [URLQueryItem] = [.init(name: "track_name", value: track.name),
                                     .init(name: "artist_name", value: track.artists.first?.name ?? "")]
         let seconds = Double(track.duration_ms) / 1000

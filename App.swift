@@ -20,6 +20,7 @@ struct Root: View {
             TabView {
                 Tab("Início", systemImage: "house.fill") { Home() }
                 Tab("Buscar", systemImage: "magnifyingglass") { Search() }
+                Tab("Podcasts", systemImage: "mic.fill") { Podcasts() }
                 Tab("Sua Biblioteca", systemImage: "books.vertical.fill") { Library() }
             }
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }

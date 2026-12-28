@@ -1624,3 +1624,77 @@ struct SeekBar: View {
         String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 }
+
+struct Podcasts: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var shows: [Show]?
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading { ProgressView() }
+                else if shows == nil { Text("Não deu para carregar os podcasts. Puxe para tentar de novo.") }
+                else if shows?.isEmpty == true { Text("Você ainda não segue nenhum podcast.") }
+                ForEach(shows ?? [], id: \.id) { show in
+                    NavigationLink { Episodes(show: show) } label: {
+                        HStack(spacing: 12) {
+                            Cover(url: show.images?.first?.url, radius: 8).frame(width: 56)
+                            VStack(alignment: .leading) {
+                                Text(show.name).bold().lineLimit(2)
+                                Text(show.publisher ?? "").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                    }.listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background { Backdrop() }
+            .navigationTitle("Podcasts")
+            .task { await load() }
+            .refreshable { await load() }
+        }
+    }
+
+    private func load() async {
+        shows = await spotify.shows()
+        loading = false
+    }
+}
+
+struct Episodes: View {
+    @Environment(Spotify.self) private var spotify
+    let show: Show
+    @State private var episodes: [Episode]?
+    @State private var loading = true
+
+    var body: some View {
+        List {
+            if loading { ProgressView() }
+            else if episodes == nil { Text("Não deu para carregar os episódios.") }
+            if let m = spotify.message { Text(m).font(.footnote) }
+            ForEach(episodes ?? [], id: \.uri) { episode in
+                Button { Task { await spotify.play(episode) } } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(episode.name).lineLimit(2)
+                            .foregroundStyle(spotify.now?.item?.uri == episode.uri ? Color.green : Color.primary)
+                        Text(detail(episode)).font(.footnote).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                }.buttonStyle(.plain).listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle(show.name)
+        .task { episodes = await spotify.episodes(of: show.id); loading = false }
+    }
+
+    private func detail(_ e: Episode) -> String {
+        var parts = [e.release_date ?? "", "\(e.duration_ms / 60000) min"]
+        if e.resume_point?.fully_played == true { parts.append("Ouvido") }
+        else if let ms = e.resume_point?.resume_position_ms, ms > 0 { parts.append("Parou em \(ms / 60000) min") }
+        return parts.joined(separator: " • ")
+    }
+}
