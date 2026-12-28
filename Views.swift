@@ -78,7 +78,7 @@ struct Home: View {
             .navigationTitle("Início")
             .toolbar {
                 Button { profile = true } label: {
-                    Avatar(size: 32)
+                    Cover(url: spotify.me?.images?.first?.url, radius: 16).frame(width: 32)
                 }.accessibilityLabel("Perfil")
             }
             .sheet(isPresented: $profile) { Profile() }
@@ -131,9 +131,6 @@ struct Home: View {
 
 struct Profile: View {
     @Environment(Spotify.self) private var spotify
-    @AppStorage("nick") private var nick = ""
-    @AppStorage("photo") private var photo = Data()
-    @State private var picked: PhotosPickerItem?
     @AppStorage("blurArt") private var blurArt = true
     @AppStorage("corner") private var corner = 10.0
     @AppStorage("accent") private var accent = "Rosa"
@@ -149,12 +146,10 @@ struct Profile: View {
         Form {
             Section {
                 HStack(spacing: 16) {
-                    Avatar(size: 72)
-                    Text(nick.isEmpty ? spotify.me?.display_name ?? "Sua conta" : nick).font(.title2.bold())
+                    Cover(url: spotify.me?.images?.first?.url, radius: 36).frame(width: 72)
+                    Text(spotify.me?.display_name ?? "Sua conta").font(.title2.bold())
                 }
-                TextField("Nome no Spot", text: $nick)
-                PhotosPicker("Trocar foto no Spot", selection: $picked, matching: .images)
-                Button("Voltar ao nome e foto do Spotify") { nick = ""; photo = Data() }
+                Button("Mudar foto e nome no Spotify") { if let url = URL(string: "spotify:") { openURL(url) } }
                 Button("Sair") { spotify.logout() }
             }
             Section("Reprodução") {
@@ -202,35 +197,38 @@ struct Profile: View {
             if let m = spotify.message { Text(m) }
         }
         .task { await spotify.loadDevices() }
-        .onChange(of: picked) { _, choice in
-            Task {
-                guard let data = try? await choice?.loadTransferable(type: Data.self), let image = UIImage(data: data),
-                      let small = await image.byPreparingThumbnail(ofSize: CGSize(width: 300, height: 300 * image.size.height / image.size.width)),
-                      let jpeg = small.jpegData(compressionQuality: 0.8) else { return }
-                photo = jpeg
-            }
-        }
     }
 }
 
 struct Search: View {
     @Environment(Spotify.self) private var spotify
+    var target: String? = nil
+    @State private var added: Set<String> = []
     @State private var text = ""
     @State private var results: [Track] = []
     var body: some View {
         NavigationStack {
             List(results, id: \.uri) { track in
-                Button { Task { await spotify.play(tracks: [track.uri]) } } label: {
+                Button {
+                    Task {
+                        guard let target else { await spotify.play(tracks: [track.uri]); return }
+                        if await spotify.edit(target, "/items", method: "POST", body: ["uris": [track.uri]]) { added.insert(track.uri) }
+                    }
+                } label: {
                     HStack(spacing: 12) {
                         Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 48)
                         VStack(alignment: .leading) {
                             Text(track.name).lineLimit(1)
                             Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
                         }
+                        if target != nil {
+                            Spacer()
+                            Image(systemName: added.contains(track.uri) ? "checkmark.circle.fill" : "plus.circle")
+                        }
                     }
                 }.buttonStyle(.plain).addToPlaylist(track)
             }
-            .navigationTitle("Buscar")
+            .navigationTitle(target == nil ? "Buscar" : "Adicionar músicas")
             .searchable(text: $text, prompt: "Músicas e artistas")
             .task(id: text) {
                 try? await Task.sleep(for: .milliseconds(400))
@@ -389,6 +387,7 @@ struct MiniPlayer: View {
 struct NowPlaying: View {
     @Environment(Spotify.self) private var spotify
     @State private var showLyrics = false
+    @State private var zoom = false
     var body: some View {
         let track = spotify.now?.item
         let art = track?.album?.images?.first?.url
@@ -398,6 +397,8 @@ struct NowPlaying: View {
                 LyricsView()
             } else {
               Cover(url: art, radius: 16)
+                .onTapGesture { zoom = true }
+                .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
                 .scaleEffect(playing ? 1 : 0.82)
                 .shadow(radius: 24, y: 12)
                 .animation(.spring(duration: 0.45), value: playing)
@@ -445,22 +446,50 @@ struct Detail: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var title: String?
+    @State private var adding = false
+    @State private var zoom = false
+    @State private var query = ""
+    @State private var sorting = "Original"
+    private var shown: [Track] {
+        let all = (tracks ?? []).filter { query.isEmpty || ($0.name + $0.artists.map(\.name).joined()).localizedCaseInsensitiveContains(query) }
+        if sorting == "Título" { return all.sorted { $0.name < $1.name } }
+        if sorting == "Artista" { return all.sorted { ($0.artists.first?.name ?? "") < ($1.artists.first?.name ?? "") } }
+        return all
+    }
+    @State private var picked: PhotosPickerItem?
     private var editable: Bool { item.id.contains(":playlist:") }
 
     var body: some View {
         List {
             VStack(spacing: 12) {
                 Cover(url: item.url, radius: 14).frame(width: 220)
+                    .onTapGesture { zoom = true }
+                    .fullScreenCover(isPresented: $zoom) { CoverViewer(url: item.url) }
                 Text(title ?? item.name).font(.title2.bold()).multilineTextAlignment(.center)
                 if let m = spotify.message { Text(m).font(.footnote) }
                 Button("Tocar", systemImage: "play.fill") { Task { await spotify.play(context: item.id) } }
                     .buttonStyle(.glassProminent)
+                HStack(spacing: 24) {
+                    Button("Aleatório", systemImage: "shuffle") {
+                        Task { await spotify.play(context: item.id); await spotify.setting("/shuffle?state=true") }
+                    }
+                    ShareLink(item: URL(string: "https://open.spotify.com/" + item.id.split(separator: ":").dropFirst().joined(separator: "/"))!) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    Menu {
+                        Picker("Classificar", selection: $sorting) { ForEach(["Original", "Título", "Artista"], id: \.self) { Text($0).tag($0) } }
+                    } label: { Image(systemName: "arrow.up.arrow.down") }
+                }.labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
+                if editable {
+                    Button("Adicionar músicas", systemImage: "plus") { adding = true }.buttonStyle(.glass)
+                    PhotosPicker(selection: $picked, matching: .images) { Label("Trocar capa", systemImage: "photo") }.buttonStyle(.glass)
+                }
             }
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
             if loading { ProgressView() }
             else if tracks == nil { Text("O Spotify não libera a lista desta playlist, mas dá para tocar.") }
-            ForEach(Array((tracks ?? []).enumerated()), id: \.offset) { index, track in
+            ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
                 Button { Task { await spotify.start(item.id, at: track.uri) } } label: {
                     HStack(spacing: 12) {
                         Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 28)
@@ -474,13 +503,30 @@ struct Detail: View {
                 .buttonStyle(.plain).listRowBackground(Color.clear)
                 .addToPlaylist(track)
             }
-            .onDelete(perform: editable ? remove : nil)
-            .onMove(perform: editable ? move : nil)
+            .onDelete(perform: editable && query.isEmpty && sorting == "Original" ? remove : nil)
+            .onMove(perform: editable && query.isEmpty && sorting == "Original" ? move : nil)
         }
         .toolbar {
             if editable {
                 Button("Renomear", systemImage: "pencil") { newName = title ?? item.name; renaming = true }
                 EditButton()
+            }
+        }
+        .sheet(isPresented: $adding, onDismiss: { Task { tracks = await spotify.tracks(of: item.id) } }) {
+            Search(target: item.id)
+        }
+        .onChange(of: picked) { _, choice in
+            Task {
+                guard let data = try? await choice?.loadTransferable(type: Data.self), let image = UIImage(data: data) else { return }
+                let side = min(image.size.width, image.size.height)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let square = UIGraphicsImageRenderer(size: CGSize(width: 500, height: 500), format: format).image { _ in
+                    let k = 500 / side
+                    image.draw(in: CGRect(x: (500 - image.size.width * k) / 2, y: (500 - image.size.height * k) / 2,
+                                          width: image.size.width * k, height: image.size.height * k))
+                }
+                if let jpeg = square.jpegData(compressionQuality: 0.7), await spotify.setCover(item.id, jpeg: jpeg) { await spotify.load() }
             }
         }
         .alert("Renomear playlist", isPresented: $renaming) {
@@ -492,6 +538,7 @@ struct Detail: View {
             Button("Cancelar", role: .cancel) {}
         }
         .listStyle(.plain)
+        .searchable(text: $query, prompt: "Encontrar nesta página")
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
         .task { tracks = await spotify.tracks(of: item.id); loading = false }
@@ -517,63 +564,74 @@ struct Detail: View {
 }
 
 struct LyricsView: View {
-    /// O LRCLIB só marca o início de cada linha, então o avanço por letra é estimado.
-    private func sung(_ line: Line, at position: Double) -> AttributedString {
-        let next = lines.first { $0.time > line.time }?.time ?? line.time + 5
-        let length = max(0.3, min(next - line.time, Double(line.text.count) * 0.09 + 0.5))
-        let done = Int(Double(line.text.count) * min(1, max(0, (position - line.time) / length)))
-        var head = AttributedString(String(line.text.prefix(done)))
-        var tail = AttributedString(String(line.text.dropFirst(done)))
-        head.foregroundColor = .white
-        tail.foregroundColor = .white.opacity(0.35)
-        return head + tail
-    }
-
     @Environment(Spotify.self) private var spotify
     @State private var lines: [Line] = []
+    @State private var nudge = 0.0
     @AppStorage("lyricSize") private var lyricSize = 22.0
     @AppStorage("lyricOffset") private var lyricOffset = 0.0
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.05)) { time in
-            let playing = spotify.now?.is_playing == true
-            let position = Double(spotify.now?.progress_ms ?? 0) / 1000
-                + (playing ? time.date.timeIntervalSince(spotify.fetched) : 0) + lyricOffset
-            let current = lines.last { $0.time <= position }?.id
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
-                        ForEach(lines) { line in
-                            Text(line.id == current ? sung(line, at: position) : AttributedString(line.text))
-                                .font(.system(size: lyricSize, weight: .bold))
-                                .opacity(line.id == current ? 1 : 0.35)
-                                .id(line.id)
+        VStack {
+            TimelineView(.animation(paused: spotify.now?.is_playing != true)) { time in
+                let playing = spotify.now?.is_playing == true
+                let position = Double(spotify.now?.progress_ms ?? 0) / 1000
+                    + (playing ? max(0, time.date.timeIntervalSince(spotify.fetched)) : 0) + lyricOffset + nudge
+                let current = lines.lastIndex { $0.time <= position } ?? -1
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 22) {
+                            if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
+                            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                                let active = index == current
+                                let far = Double(min(abs(index - current), 4))
+                                Text(active ? sung(index, at: position) : AttributedString(line.text.isEmpty ? "•••" : line.text))
+                                    .font(.system(size: lyricSize + 4, weight: .heavy))
+                                    .opacity(active ? 1 : 0.45 - far * 0.06)
+                                    .blur(radius: active ? 0 : far * 0.7)
+                                    .scaleEffect(active ? 1 : 0.9, anchor: .leading)
+                                    .shadow(color: .white.opacity(active ? 0.35 : 0), radius: 10)
+                                    .animation(.spring(response: 0.55, dampingFraction: 0.75), value: current)
+                                    .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
+                                    .id(index)
+                            }
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 140)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                    .onChange(of: current) { _, index in
+                        withAnimation(.spring(response: 0.8, dampingFraction: 0.85)) { proxy.scrollTo(max(0, index), anchor: .center) }
+                    }
                 }
-                .onChange(of: current) { _, id in
-                    if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } }
+            }
+            if !lines.isEmpty {
+                HStack(spacing: 16) {
+                    Button("Atrasar", systemImage: "minus.circle") { nudge -= 0.3 }.labelStyle(.iconOnly)
+                    Text("Sincronia \(nudge, specifier: "%+.1f") s").font(.caption).monospacedDigit()
+                    Button("Adiantar", systemImage: "plus.circle") { nudge += 0.3 }.labelStyle(.iconOnly)
                 }
             }
         }
         .task(id: spotify.now?.item?.uri) {
-            lines = []
+            lines = []; nudge = 0
             if let track = spotify.now?.item { lines = await spotify.lyrics(for: track) }
         }
     }
-}
 
-struct Avatar: View {
-    @Environment(Spotify.self) private var spotify
-    @AppStorage("photo") private var photo = Data()
-    let size: CGFloat
-    var body: some View {
-        if let image = UIImage(data: photo) {
-            Image(uiImage: image).resizable().scaledToFill().frame(width: size, height: size).clipShape(.circle)
-        } else {
-            Cover(url: spotify.me?.images?.first?.url, radius: size / 2).frame(width: size)
+    /// Cada letra acende aos poucos. O tempo dentro da linha é estimado.
+    private func sung(_ index: Int, at position: Double) -> AttributedString {
+        let line = lines[index]
+        let next = index + 1 < lines.count ? lines[index + 1].time : line.time + 5
+        let text = line.text.isEmpty ? "•••" : line.text
+        let length = max(0.3, min((next - line.time) * 0.92, Double(text.count) * 0.11 + 0.6))
+        let head = max(0, (position - line.time) / length) * Double(text.count + 3)
+        var result = AttributedString()
+        for (i, character) in text.enumerated() {
+            var piece = AttributedString(String(character))
+            piece.foregroundColor = .white.opacity(0.3 + 0.7 * min(1, max(0, (head - Double(i)) / 3)))
+            result += piece
         }
+        return result
     }
 }
 
@@ -593,4 +651,23 @@ struct AddToPlaylist: ViewModifier {
 
 extension View {
     func addToPlaylist(_ track: Track) -> some View { modifier(AddToPlaylist(track: track)) }
+}
+
+struct CoverViewer: View {
+    let url: URL?
+    @Environment(\.dismiss) private var dismiss
+    @State private var drag = CGSize.zero
+    var body: some View {
+        Cover(url: url, radius: 14)
+            .rotation3DEffect(.degrees(drag.width / 8), axis: (x: 0, y: 1, z: 0))
+            .rotation3DEffect(.degrees(-drag.height / 8), axis: (x: 1, y: 0, z: 0))
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black)
+            .gesture(DragGesture().onChanged { drag = $0.translation }
+                .onEnded { _ in withAnimation(.spring) { drag = .zero } })
+            .overlay(alignment: .topLeading) {
+                Button("Fechar", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title2).padding(24)
+            }
+    }
 }

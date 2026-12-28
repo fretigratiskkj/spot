@@ -4,7 +4,7 @@ import CryptoKit
 
 let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
-private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public"
+private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload"
 
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String }
@@ -98,7 +98,7 @@ private enum Keychain {
     func logout() { Keychain.save(nil); access = ""; expires = .distantPast; loggedIn = false }
 
     @discardableResult
-    private func call(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
+    private func call(_ path: String, method: String = "GET", body: [String: Any]? = nil, raw: Data? = nil) async throws -> Data {
         if Date.now > expires {
             guard let refresh = Keychain.load() else { throw URLError(.userAuthenticationRequired) }
             try await token(["grant_type": "refresh_token", "refresh_token": refresh])
@@ -107,6 +107,10 @@ private enum Keychain {
         r.httpMethod = method
         r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
         if let body { r.httpBody = try JSONSerialization.data(withJSONObject: body) }
+        if let raw {
+            r.httpBody = raw
+            r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        }
         let (data, response) = try await URLSession.shared.data(for: r)
         guard let code = (response as? HTTPURLResponse)?.statusCode, code < 300 else { throw URLError(.badServerResponse) }
         return data
@@ -134,8 +138,9 @@ private enum Keychain {
     }
 
     func refresh() async {
+        let sent = Date.now
         guard let data = try? await call("me/player") else { return }
-        fetched = .now
+        fetched = sent + Date.now.timeIntervalSince(sent) / 2
         now = data.isEmpty ? nil : try? JSONDecoder().decode(Playback.self, from: data)
     }
 
@@ -166,6 +171,23 @@ private enum Keychain {
         }
     }
 
+    /// Capa da playlist: JPEG em base64, com no máximo 256 KB.
+    func setCover(_ uri: String, jpeg: Data) async -> Bool {
+        let id = uri.split(separator: ":").last.map(String.init) ?? ""
+        do {
+            try await call("playlists/\(id)/images", method: "PUT", raw: jpeg.base64EncodedData())
+            message = "Capa enviada. Pode demorar um pouco para aparecer."
+            return true
+        } catch {
+            message = "Não deu para trocar a capa. A playlist precisa ser sua; saia e entre de novo."
+            return false
+        }
+    }
+
+    func seek(_ seconds: Double) async {
+        await command("seek?position_ms=\(Int(max(0, seconds) * 1000))", method: "PUT")
+    }
+
     func loadDevices() async {
         if let d: Devices = try? await get("me/player/devices") { devices = d.devices }
     }
@@ -194,11 +216,19 @@ private enum Keychain {
 
     /// Letras sincronizadas do LRCLIB (serviço aberto, separado do Spotify).
     func lyrics(for track: Track) async -> [Line] {
-        var c = URLComponents(string: "https://lrclib.net/api/get")!
-        c.queryItems = [.init(name: "track_name", value: track.name),
-                        .init(name: "artist_name", value: track.artists.first?.name ?? "")]
-        guard let (data, _) = try? await URLSession.shared.data(from: c.url!),
-              let text = (try? JSONDecoder().decode(Lyrics.self, from: data))?.syncedLyrics else { return [] }
+        let base: [URLQueryItem] = [.init(name: "track_name", value: track.name),
+                                    .init(name: "artist_name", value: track.artists.first?.name ?? "")]
+        let exact = base + [.init(name: "album_name", value: track.album?.name ?? ""),
+                            .init(name: "duration", value: String(track.duration_ms / 1000))]
+        var found: String?
+        for items in [exact, base] where found == nil {
+            var c = URLComponents(string: "https://lrclib.net/api/get")!
+            c.queryItems = items
+            if let (data, _) = try? await URLSession.shared.data(from: c.url!) {
+                found = (try? JSONDecoder().decode(Lyrics.self, from: data))?.syncedLyrics
+            }
+        }
+        guard let text = found else { return [] }
         return text.split(separator: "\n").enumerated().compactMap { index, row in
             let half = row.dropFirst().split(separator: "]", maxSplits: 1, omittingEmptySubsequences: false)
             let clock = half.first?.split(separator: ":") ?? []
@@ -223,7 +253,7 @@ private enum Keychain {
                 await UIApplication.shared.open(URL(string: "spotify:")!)
                 return
             }
-            try await call("me/player/\(name)?device_id=\(id)", method: method, body: body)
+            try await call("me/player/\(name)\(name.contains("?") ? "&" : "?")device_id=\(id)", method: method, body: body)
             message = nil
             try? await Task.sleep(for: .milliseconds(500))
             await refresh()
