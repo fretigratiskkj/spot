@@ -11,6 +11,7 @@ struct Artist: Decodable { let name: String; let uri: String? }
 struct TopArtist: Decodable { let uri: String; let name: String; let images: [Art]? }
 struct Me: Decodable { let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
+struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]? }
 struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album? }
 struct Owner: Decodable { let display_name: String? }
@@ -154,6 +155,11 @@ private enum Keychain {
         guard let data = try? await call("me/player") else { return }
         fetched = sent + Date.now.timeIntervalSince(sent) / 2
         now = data.isEmpty ? nil : try? JSONDecoder().decode(Playback.self, from: data)
+    }
+
+    func searchAll(_ text: String) async -> Results? {
+        var c = URLComponents(); c.queryItems = [.init(name: "q", value: text), .init(name: "type", value: "track,artist,album,playlist"), .init(name: "limit", value: "10")]
+        return try? await get("search?" + (c.percentEncodedQuery ?? ""))
     }
 
     func search(_ text: String) async -> [Track] {

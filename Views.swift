@@ -148,6 +148,7 @@ struct Profile: View {
     @AppStorage("grid") private var grid = false
     @AppStorage("lyricSize") private var lyricSize = 22.0
     @AppStorage("lyricOffset") private var lyricOffset = 0.0
+    @AppStorage("lyricVideo") private var lyricVideo = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -190,6 +191,10 @@ struct Profile: View {
                 Toggle("Biblioteca em grade", isOn: $grid)
             }
             Section("Letras") {
+                Picker("Estilo", selection: $lyricVideo) {
+                    Text("Nova (centralizada)").tag(false)
+                    Text("Karaokê (letra por letra)").tag(true)
+                }
                 LabeledContent("Tamanho") { Slider(value: $lyricSize, in: 16...34, step: 2) }
                 Stepper("Ajuste de tempo: \(lyricOffset, specifier: "%+.1f") s", value: $lyricOffset, in: -5...5, step: 0.5)
             }
@@ -213,36 +218,164 @@ struct Search: View {
     var target: String? = nil
     @State private var added: Set<String> = []
     @State private var text = ""
-    @State private var results: [Track] = []
+    @State private var results: Results?
+    @State private var loading = false
+    @State private var filter = "Tudo"
+    @AppStorage("searches") private var saved = ""
+
+    private let categories: [(String, Color)] = [
+        ("Pop", .pink), ("MPB", .green), ("Sertanejo", .brown), ("Funk", .purple),
+        ("Rock", .red), ("Hip Hop", .orange), ("Pagode", .teal), ("Forró", .indigo),
+        ("Gospel", .blue), ("Eletrônica", .cyan), ("Samba", .mint), ("Indie", .gray)
+    ]
+    private var recent: [String] { saved.split(separator: "\n").map(String.init) }
+
     var body: some View {
         NavigationStack {
-            List(results, id: \.uri) { track in
-                Button {
-                    Task {
-                        guard let target else { await spotify.play(tracks: [track.uri]); return }
-                        if await spotify.edit(target, "/items", method: "POST", body: ["uris": [track.uri]]) { added.insert(track.uri) }
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 48)
-                        VStack(alignment: .leading) {
-                            Text(track.name).lineLimit(1)
-                            Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if target != nil {
-                            Spacer()
-                            Image(systemName: added.contains(track.uri) ? "checkmark.circle.fill" : "plus.circle")
-                        }
-                    }
-                }.buttonStyle(.plain).addToPlaylist(track)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if let m = spotify.message { Text(m).font(.footnote) }
+                    if text.isEmpty { browse } else { found }
+                }.padding()
             }
+            .background { Backdrop() }
             .navigationTitle(target == nil ? "Buscar" : "Adicionar músicas")
-            .searchable(text: $text, prompt: "Músicas e artistas")
+            .searchable(text: $text, prompt: "O que você quer ouvir?")
+            .onSubmit(of: .search) { remember() }
             .task(id: text) {
+                results = nil
+                loading = !text.isEmpty
+                if text.isEmpty { filter = "Tudo"; return }
                 try? await Task.sleep(for: .milliseconds(400))
-                if !Task.isCancelled { results = text.isEmpty ? [] : await spotify.search(text) }
+                if Task.isCancelled { return }
+                let response = await spotify.searchAll(text)
+                if Task.isCancelled { return }
+                results = response
+                loading = false
             }
         }
+    }
+
+    @ViewBuilder private var browse: some View {
+        if !recent.isEmpty {
+            HStack {
+                Text("Buscas recentes").font(.title3.bold())
+                Spacer()
+                Button("Limpar") { saved = "" }.font(.footnote)
+            }
+            ForEach(recent, id: \.self) { term in
+                Button { text = term } label: {
+                    Label(term, systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                }.buttonStyle(.plain)
+            }
+        }
+        Text("Navegar por todas as seções").font(.title3.bold()).padding(.top, 8)
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
+            ForEach(categories, id: \.0) { name, color in
+                Button {
+                    text = name
+                    if target == nil { filter = "Playlists" }
+                } label: {
+                    Text(name).font(.headline).foregroundStyle(.white).padding(12)
+                        .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+                        .background(color.gradient, in: .rect(cornerRadius: 8))
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder private var found: some View {
+        if target == nil {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(["Tudo", "Músicas", "Artistas", "Álbuns", "Playlists"], id: \.self) { name in
+                        Button(name) { filter = name }
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .foregroundStyle(filter == name ? .black : .white)
+                            .background(filter == name ? Color.white : Color.white.opacity(0.1), in: .capsule)
+                    }
+                }.buttonStyle(.plain)
+            }
+        }
+        if loading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if let results {
+            let tracks = results.tracks?.items ?? []
+            let artists = results.artists?.items ?? []
+            let albums = results.albums?.items ?? []
+            let playlists = (results.playlists?.items ?? []).compactMap { $0 }
+            if target != nil {
+                ForEach(tracks, id: \.uri) { song($0) }
+            } else {
+                if filter == "Tudo", let top = artists.first, top.name.localizedCaseInsensitiveContains(text) {
+                    artist(top)
+                }
+                if filter == "Tudo" || filter == "Músicas" {
+                    ForEach(filter == "Tudo" ? Array(tracks.prefix(4)) : tracks, id: \.uri) { song($0) }
+                }
+                if filter == "Artistas" { ForEach(artists, id: \.uri) { artist($0) } }
+                if filter == "Tudo" || filter == "Álbuns" {
+                    ForEach(filter == "Tudo" ? Array(albums.prefix(3)) : albums, id: \.uri) { album in
+                        link(Item(id: album.uri, name: album.name, detail: "Álbum • " + (album.artists?.first?.name ?? ""), url: album.images?.first?.url))
+                    }
+                }
+                if filter == "Tudo" || filter == "Playlists" {
+                    ForEach(filter == "Tudo" ? Array(playlists.prefix(3)) : playlists, id: \.uri) { list in
+                        link(Item(id: list.uri, name: list.name, detail: "Playlist • " + (list.owner?.display_name ?? ""), url: list.images?.first?.url))
+                    }
+                }
+            }
+            let count: Int = filter == "Músicas" ? tracks.count : filter == "Artistas" ? artists.count
+                : filter == "Álbuns" ? albums.count : filter == "Playlists" ? playlists.count
+                : tracks.count + artists.count + albums.count + playlists.count
+            if count == 0 { Text("Nada encontrado.").foregroundStyle(.secondary) }
+        } else {
+            Text("Não deu para buscar. Tente de novo.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func remember() {
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.isEmpty { return }
+        saved = ([term] + recent.filter { $0 != term }).prefix(6).joined(separator: "\n")
+    }
+
+    private func row(_ item: Item) -> some View {
+        HStack(spacing: 12) {
+            Cover(url: item.url, radius: item.round ? 26 : 6).frame(width: 52)
+            VStack(alignment: .leading) {
+                Text(item.name).lineLimit(1)
+                Text(item.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }.contentShape(.rect)
+    }
+
+    private func song(_ track: Track) -> some View {
+        Button {
+            remember()
+            Task {
+                guard let target else { await spotify.play(tracks: [track.uri]); return }
+                if await spotify.edit(target, "/items", method: "POST", body: ["uris": [track.uri]]) { added.insert(track.uri) }
+            }
+        } label: {
+            HStack {
+                row(Item(id: track.uri, name: track.name, detail: "Música • " + track.artists.map(\.name).joined(separator: ", "), url: track.album?.images?.first?.url))
+                if target != nil { Image(systemName: added.contains(track.uri) ? "checkmark.circle.fill" : "plus.circle") }
+            }
+        }.buttonStyle(.plain).addToPlaylist(track)
+    }
+
+    private func artist(_ found: TopArtist) -> some View {
+        let item = Item(id: found.uri, name: found.name, detail: "Artista", url: found.images?.first?.url, round: true)
+        return NavigationLink { ArtistView(item: item) } label: { row(item) }
+            .buttonStyle(.plain).simultaneousGesture(TapGesture().onEnded { remember() })
+    }
+
+    private func link(_ item: Item) -> some View {
+        NavigationLink { Detail(item: item) } label: { row(item) }
+            .buttonStyle(.plain).simultaneousGesture(TapGesture().onEnded { remember() })
     }
 }
 
@@ -582,6 +715,7 @@ struct LyricsView: View {
     @State private var nudge = 0.0
     @AppStorage("lyricSize") private var lyricSize = 22.0
     @AppStorage("lyricOffset") private var lyricOffset = 0.0
+    @AppStorage("lyricVideo") private var fromVideo = false
 
     var body: some View {
         VStack {
@@ -592,28 +726,14 @@ struct LyricsView: View {
                 let current = lines.lastIndex { $0.time <= position } ?? -1
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        VStack(spacing: 24) {
+                        VStack(alignment: fromVideo ? .leading : .center, spacing: fromVideo ? 22 : 24) {
                             if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
                             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                                let active = index == current
-                                Group {
-                                    if line.text.isEmpty {
-                                        if active { dots(index, at: position) } else { Color.clear.frame(height: 1) }
-                                    } else {
-                                        Text(active ? sung(index, at: position) : AttributedString(line.text))
-                                    }
-                                }
-                                .font(.system(size: lyricSize + 2, weight: .bold))
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(.white.opacity(active ? 1 : 0.32))
-                                .frame(maxWidth: .infinity)
-                                .contentShape(.rect)
-                                .animation(.easeInOut(duration: 0.35), value: current)
-                                .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
-                                .id(index)
+                                row(index, line, current: current, at: position)
                             }
                         }
-                        .padding(.vertical, 160)
+                        .padding(.vertical, fromVideo ? 140 : 160)
+                        .frame(maxWidth: .infinity, alignment: fromVideo ? .leading : .center)
                     }
                     .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
                     .onChange(of: current) { _, index in
@@ -632,6 +752,38 @@ struct LyricsView: View {
         .task(id: spotify.now?.item?.uri) {
             lines = []; nudge = 0
             if let track = spotify.now?.item { lines = await spotify.lyrics(for: track) }
+        }
+    }
+
+    @ViewBuilder private func row(_ index: Int, _ line: Line, current: Int, at position: Double) -> some View {
+        let active = index == current
+        if fromVideo {
+            let far = Double(min(abs(index - current), 4))
+            Text(active ? letters(index, at: position) : AttributedString(line.text.isEmpty ? "•••" : line.text))
+                .font(.system(size: lyricSize + 4, weight: .heavy))
+                .opacity(active ? 1 : 0.45 - far * 0.06)
+                .blur(radius: active ? 0 : far * 0.7)
+                .scaleEffect(active ? 1 : 0.9, anchor: .leading)
+                .shadow(color: .white.opacity(active ? 0.35 : 0), radius: 10)
+                .animation(.spring(response: 0.55, dampingFraction: 0.75), value: current)
+                .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
+                .id(index)
+        } else {
+            Group {
+                if line.text.isEmpty {
+                    if active { dots(index, at: position) } else { Color.clear.frame(height: 1) }
+                } else {
+                    Text(active ? sung(index, at: position) : AttributedString(line.text))
+                }
+            }
+            .font(.system(size: lyricSize + 2, weight: .bold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.white.opacity(active ? 1 : 0.32))
+            .frame(maxWidth: .infinity)
+            .contentShape(.rect)
+            .animation(.easeInOut(duration: 0.35), value: current)
+            .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
+            .id(index)
         }
     }
 
@@ -655,6 +807,22 @@ struct LyricsView: View {
             start += word.count + 1
         }
         result.characters.removeLast()
+        return result
+    }
+
+    /// Cada letra acende aos poucos. O tempo dentro da linha é estimado.
+    private func letters(_ index: Int, at position: Double) -> AttributedString {
+        let line = lines[index]
+        let next = index + 1 < lines.count ? lines[index + 1].time : line.time + 5
+        let text = line.text.isEmpty ? "•••" : line.text
+        let length = max(0.3, min((next - line.time) * 0.92, Double(text.count) * 0.11 + 0.6))
+        let head = max(0, (position - line.time) / length) * Double(text.count + 3)
+        var result = AttributedString()
+        for (i, character) in text.enumerated() {
+            var piece = AttributedString(String(character))
+            piece.foregroundColor = .white.opacity(0.3 + 0.7 * min(1, max(0, (head - Double(i)) / 3)))
+            result += piece
+        }
         return result
     }
 
