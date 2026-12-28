@@ -4,7 +4,7 @@ import AuthenticationServices
 @main struct SpotApp: App {
     @State private var spotify = Spotify()
     var body: some Scene {
-        WindowGroup { Root().environment(spotify).tint(.pink) }
+        WindowGroup { Root().environment(spotify).tint(.pink).preferredColorScheme(.dark) }
     }
 }
 
@@ -18,6 +18,7 @@ struct Root: View {
             TabView {
                 Tab("Início", systemImage: "house.fill") { Home() }
                 Tab("Biblioteca", systemImage: "music.note.list") { Library() }
+                Tab(role: .search) { Search() }
             }
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
             .tabBarMinimizeBehavior(.onScrollDown)

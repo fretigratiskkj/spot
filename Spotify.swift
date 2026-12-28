@@ -2,20 +2,26 @@ import SwiftUI
 import AuthenticationServices
 import CryptoKit
 
-let clientID = "a41360571dbe4a92ace34f3bc09ee727"
+let clientID = "COLE_SEU_CLIENT_ID_AQUI"
 private let redirect = "spotfreti://callback"
-private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state"
+private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read"
 
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String }
+struct TopArtist: Decodable { let uri: String; let name: String; let images: [Art]? }
+struct Me: Decodable { let display_name: String?; let images: [Art]? }
+struct Found: Decodable { let tracks: Page<Track> }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]? }
 struct Track: Decodable { let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album? }
 struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]? }
 struct Page<T: Decodable>: Decodable { let items: [T] }
 struct SavedAlbum: Decodable { let album: Album }
 struct SavedTrack: Decodable { let track: Track }
-struct Playback: Decodable { let is_playing: Bool; let progress_ms: Int?; let item: Track? }
-struct Device: Decodable { let id: String?; let type: String }
+struct Playback: Decodable { let is_playing: Bool; let progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
+struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
+struct Entry: Decodable { let item: Track?; let track: Track? }
+private struct Lyrics: Decodable { let syncedLyrics: String? }
+struct Line: Identifiable { let id: Int; let time: Double; let text: String }
 struct Devices: Decodable { let devices: [Device] }
 private struct Token: Decodable { let access_token: String; let expires_in: Double; let refresh_token: String? }
 
@@ -43,6 +49,11 @@ private enum Keychain {
     var playlists: [Playlist] = []
     var liked: [Track] = []
     var now: Playback?
+    var fetched = Date.now
+    var me: Me?
+    var recent: [Track] = []
+    var artists: [TopArtist] = []
+    var devices: [Device] = []
     var message: String?
     private var access = ""
     private var expires = Date.distantPast
@@ -109,12 +120,66 @@ private enum Keychain {
             let t: Page<SavedTrack> = try await get("me/tracks?limit=50")
             albums = a.items.map(\.album); playlists = p.items; liked = t.items.map(\.track)
             message = nil
+            me = try? await get("me")
+            if let r: Page<SavedTrack> = try? await get("me/player/recently-played?limit=30") {
+                var seen = Set<String>()
+                recent = r.items.map(\.track).filter { seen.insert($0.album?.uri ?? $0.uri).inserted }
+            }
+            if let top: Page<TopArtist> = try? await get("me/top/artists?limit=20") { artists = top.items }
         } catch { message = "Não deu para carregar sua biblioteca. Puxe para tentar de novo." }
     }
 
     func refresh() async {
         guard let data = try? await call("me/player") else { return }
+        fetched = .now
         now = data.isEmpty ? nil : try? JSONDecoder().decode(Playback.self, from: data)
+    }
+
+    func search(_ text: String) async -> [Track] {
+        var c = URLComponents(); c.queryItems = [.init(name: "q", value: text), .init(name: "type", value: "track"), .init(name: "limit", value: "10")]
+        let found: Found? = try? await get("search?" + (c.percentEncodedQuery ?? ""))
+        return found?.tracks.items ?? []
+    }
+
+    func loadDevices() async {
+        if let d: Devices = try? await get("me/player/devices") { devices = d.devices }
+    }
+
+    func setting(_ path: String, body: [String: Any]? = nil) async {
+        do { try await call("me/player" + path, method: "PUT", body: body) }
+        catch { message = "Toque uma música antes de mudar isso." }
+        try? await Task.sleep(for: .milliseconds(500))
+        await refresh(); await loadDevices()
+    }
+
+    func tracks(of uri: String) async -> [Track]? {
+        let part = uri.split(separator: ":").map(String.init)
+        guard let kind = part.dropFirst().first, let id = part.last else { return nil }
+        if kind == "album" {
+            let page: Page<Track>? = try? await get("albums/\(id)/tracks?limit=50")
+            return page?.items
+        }
+        let page: Page<Entry>? = try? await get("playlists/\(id)/items?limit=50")
+        return page?.items.compactMap { $0.item ?? $0.track }
+    }
+
+    func start(_ context: String, at track: String) async {
+        await command("play", method: "PUT", body: ["context_uri": context, "offset": ["uri": track]])
+    }
+
+    /// Letras sincronizadas do LRCLIB (serviço aberto, separado do Spotify).
+    func lyrics(for track: Track) async -> [Line] {
+        var c = URLComponents(string: "https://lrclib.net/api/get")!
+        c.queryItems = [.init(name: "track_name", value: track.name),
+                        .init(name: "artist_name", value: track.artists.first?.name ?? "")]
+        guard let (data, _) = try? await URLSession.shared.data(from: c.url!),
+              let text = (try? JSONDecoder().decode(Lyrics.self, from: data))?.syncedLyrics else { return [] }
+        return text.split(separator: "\n").enumerated().compactMap { index, row in
+            let half = row.dropFirst().split(separator: "]", maxSplits: 1, omittingEmptySubsequences: false)
+            let clock = half.first?.split(separator: ":") ?? []
+            guard half.count == 2, clock.count == 2, let m = Double(clock[0]), let s = Double(clock[1]) else { return nil }
+            return Line(id: index, time: m * 60 + s, text: half[1].trimmingCharacters(in: .whitespaces))
+        }
     }
 
     /// context: álbum ou playlist. tracks: fila avulsa.
@@ -128,7 +193,7 @@ private enum Keychain {
     func command(_ name: String, method: String = "POST", body: [String: Any]? = nil) async {
         do {
             let d: Devices = try await get("me/player/devices")
-            guard let id = (d.devices.first { $0.type == "Smartphone" } ?? d.devices.first)?.id else {
+            guard let id = (d.devices.first { $0.is_active } ?? d.devices.first { $0.type == "Smartphone" } ?? d.devices.first)?.id else {
                 message = "Abra o Spotify uma vez, volte aqui e toque de novo."
                 await UIApplication.shared.open(URL(string: "spotify:")!)
                 return
