@@ -622,6 +622,7 @@ struct Liked: View {
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
             ForEach(Array(list.enumerated()), id: \.offset) { index, track in
                 Button {
+                    spotify.preview(track)
                     Task { await spotify.play(tracks: queue(list[index...])) }
                 } label: {
                     HStack(spacing: 12) {
@@ -635,7 +636,7 @@ struct Liked: View {
                         Spacer(minLength: 0)
                     }.contentShape(.rect)
                 }
-                .buttonStyle(.plain).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .buttonStyle(PressStyle()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 .addToPlaylist(track)
             }
         }
@@ -1098,17 +1099,26 @@ struct Detail: View {
             if loading { ProgressView() }
             else if tracks == nil { Text("O Spotify não libera a lista desta playlist, mas dá para tocar.") }
             ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
-                Button { Task { await spotify.start(item.id, at: track.uri) } } label: {
+                Button {
+                    spotify.preview(track, album: Album(uri: item.id, name: item.name, images: item.url.map { [Art(url: $0)] }, artists: nil, release_date: nil, album_type: nil, total_tracks: nil))
+                    Task { await spotify.start(item.id, at: track.uri) }
+                } label: {
                     HStack(spacing: 12) {
-                        Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 28)
+                        Group {
+                            if spotify.now?.item?.uri == track.uri {
+                                Image(systemName: "waveform").foregroundStyle(accentColors[accent] ?? .pink)
+                                    .symbolEffect(.variableColor.iterative, isActive: spotify.now?.is_playing == true)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else { Text("\(index + 1)").foregroundStyle(.secondary) }
+                        }.frame(width: 28)
                         VStack(alignment: .leading) {
                             Text(track.name).lineLimit(1)
-                                .foregroundStyle(spotify.now?.item?.uri == track.uri ? Color.pink : Color.primary)
+                                .foregroundStyle(spotify.now?.item?.uri == track.uri ? (accentColors[accent] ?? .pink) : Color.primary)
                             Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
-                .buttonStyle(.plain).listRowBackground(Color.clear)
+                .buttonStyle(PressStyle()).listRowBackground(Color.clear)
                 .addToPlaylist(track)
             }
             .onDelete(perform: editable && query.isEmpty && sorting == "Original" ? remove : nil)
@@ -1146,6 +1156,7 @@ struct Detail: View {
             Button("Cancelar", role: .cancel) {}
         }
         .listStyle(.plain)
+        .animation(.smooth, value: spotify.now?.item?.uri)
         .searchable(text: $query, prompt: "Encontrar nesta página")
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
@@ -1464,10 +1475,7 @@ struct ArtistView: View {
 
     private var likedRow: some View {
         NavigationLink {
-            List(Array(liked.enumerated()), id: \.offset) { index, track in
-                Button(track.name) { Task { await spotify.play(tracks: liked[index...].prefix(100).map(\.uri)) } }
-                    .buttonStyle(.plain)
-            }.navigationTitle("Você curtiu")
+            LikedByArtist(artist: item.name, tracks: liked, photo: photo)
         } label: {
             HStack(spacing: 14) {
                 Cover(url: photo, radius: 30).frame(width: 60)
@@ -1696,5 +1704,73 @@ struct Episodes: View {
         if e.resume_point?.fully_played == true { parts.append("Ouvido") }
         else if let ms = e.resume_point?.resume_position_ms, ms > 0 { parts.append("Parou em \(ms / 60000) min") }
         return parts.joined(separator: " • ")
+    }
+}
+
+struct LikedByArtist: View {
+    @Environment(Spotify.self) private var spotify
+    @AppStorage("accent") private var accent = "Rosa"
+    let artist: String
+    let tracks: [Track]
+    let photo: URL?
+    private var tint: Color { accentColors[accent] ?? .pink }
+
+    var body: some View {
+        List {
+            VStack(spacing: 12) {
+                Cover(url: photo, radius: 90).frame(width: 180).shadow(radius: 20, y: 10)
+                Text(artist).font(.title.bold()).multilineTextAlignment(.center)
+                Text(tracks.count == 1 ? "1 música curtida" : "\(tracks.count) músicas curtidas")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Button { play(tracks.map(\.uri)) } label: { Label("Tocar", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                        .buttonStyle(.glassProminent)
+                    Button { play(tracks.map(\.uri).shuffled()) } label: { Label("Aleatório", systemImage: "shuffle").frame(maxWidth: .infinity) }
+                        .buttonStyle(.glass)
+                }.controlSize(.large).tint(tint)
+                if let m = spotify.message { Text(m).font(.footnote) }
+            }
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+
+            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                Button { spotify.preview(track); play(tracks[index...].map(\.uri)) } label: {
+                    HStack(spacing: 12) {
+                        Cover(url: track.album?.images?.first?.url, radius: 8).frame(width: 52)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(track.name).bold().lineLimit(1)
+                                .foregroundStyle(spotify.now?.item?.uri == track.uri ? tint : Color.primary)
+                            Text(track.artists.map(\.name).joined(separator: ", "))
+                                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Text(String(format: "%d:%02d", track.duration_ms / 60000, track.duration_ms / 1000 % 60))
+                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(PressStyle()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .addToPlaylist(track)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle("Você curtiu")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func play(_ uris: [String]) {
+        Task { await spotify.play(tracks: Array(uris.prefix(100))) }
+    }
+}
+
+/// A linha afunda e acende enquanto o dedo está nela.
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(.rect)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .background(.white.opacity(configuration.isPressed ? 0.12 : 0), in: .rect(cornerRadius: 10))
+            .animation(.spring(response: 0.3, dampingFraction: 0.65), value: configuration.isPressed)
     }
 }

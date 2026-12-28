@@ -14,7 +14,7 @@ struct Found: Decodable { let tracks: Page<Track> }
 struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
 struct Track: Decodable {
-    let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; let album: Album?; let explicit: Bool?
+    let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; var album: Album?; let explicit: Bool?
     private enum Keys: String, CodingKey { case uri, name, duration_ms, artists, album, explicit, show }
     /// Episódios não têm artistas nem álbum: o programa ocupa o lugar dos dois.
     init(from decoder: Decoder) throws {
@@ -24,7 +24,7 @@ struct Track: Decodable {
         duration_ms = try c.decode(Int.self, forKey: .duration_ms)
         explicit = try c.decodeIfPresent(Bool.self, forKey: .explicit)
         let show = try c.decodeIfPresent(Album.self, forKey: .show)
-        album = try c.decodeIfPresent(Album.self, forKey: .album) ?? show
+        album = (try? c.decode(Album.self, forKey: .album)) ?? show
         artists = try c.decodeIfPresent([Artist].self, forKey: .artists) ?? show.map { [Artist(name: $0.name, uri: nil)] } ?? []
     }
 }
@@ -206,9 +206,17 @@ private enum Keychain {
     func refresh() async {
         if Date.now < hold { return }
         let sent = Date.now
-        guard let data = try? await call("me/player?additional_types=episode") else { return }
-        fetched = sent + Date.now.timeIntervalSince(sent) / 2
-        now = data.isEmpty ? nil : try? JSONDecoder().decode(Playback.self, from: data)
+        do {
+            let data = try await call("me/player?additional_types=episode")
+            fetched = sent + Date.now.timeIntervalSince(sent) / 2
+            if Date.now < hold { return }
+            now = data.isEmpty ? nil : try JSONDecoder().decode(Playback.self, from: data)
+            if message?.hasPrefix("Player:") == true { message = nil }
+        } catch let error as DecodingError {
+            message = "Player: resposta não reconhecida. \(String(describing: error).prefix(160))"
+        } catch {
+            message = "Player: sem resposta. \(lastError)"
+        }
     }
 
     func searchAll(_ text: String) async -> Results? {
@@ -419,7 +427,17 @@ private enum Keychain {
         await command("play", method: "PUT", body: body.isEmpty ? nil : body)
     }
 
-    func command(_ name: String, method: String = "POST", body: [String: Any]? = nil) async {
+    /// Marca a música na hora, antes de o Spotify responder.
+    func preview(_ track: Track, album: Album? = nil) {
+        var item = track
+        if item.album == nil { item.album = album }
+        now = Playback(is_playing: true, progress_ms: 0, item: item, shuffle_state: now?.shuffle_state, repeat_state: now?.repeat_state)
+        fetched = .now
+        hold = .now + 2
+    }
+
+    func command(_ name: String, method: String = "POST", body: [String: Any]? = nil, retry: Bool = true) async {
+        lastError = ""
         do {
             let d: Devices = try await get("me/player/devices")
             guard let id = (d.devices.first { $0.is_active } ?? d.devices.first { $0.type == "Smartphone" } ?? d.devices.first)?.id else {
@@ -431,6 +449,15 @@ private enum Keychain {
             message = nil
             try? await Task.sleep(for: .milliseconds(500))
             await refresh()
-        } catch { message = "O Spotify recusou o comando. Confira se a conta é Premium." }
+        } catch {
+            if retry, ["404", "500", "502", "503"].contains(where: lastError.hasPrefix) {
+                try? await Task.sleep(for: .seconds(1))
+                await command(name, method: method, body: body, retry: false)
+                return
+            }
+            hold = .distantPast
+            message = "O Spotify recusou o comando. Erro \(lastError.isEmpty ? error.localizedDescription : lastError)"
+            await refresh()
+        }
     }
 }

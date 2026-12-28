@@ -23,6 +23,7 @@ struct Root: View {
                 Tab("Podcasts", systemImage: "mic.fill") { Podcasts() }
                 Tab("Sua Biblioteca", systemImage: "books.vertical.fill") { Library() }
             }
+            .sensoryFeedback(.selection, trigger: spotify.now?.item?.uri)
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
             .tabBarMinimizeBehavior(.onScrollDown)
             .tint(accentColors[accent] ?? .pink)
