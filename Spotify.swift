@@ -4,7 +4,7 @@ import CryptoKit
 
 let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
-private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private"
+private let scopes = "user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public"
 
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String }
@@ -150,6 +150,20 @@ private enum Keychain {
             try await call("me/playlists", method: "POST", body: ["name": name, "public": false])
             await load()
         } catch { message = "Não deu para criar. Saia e entre de novo." }
+    }
+
+    /// method: PUT no caminho "" renomeia; POST, PUT e DELETE em "/items" adicionam, movem e removem.
+    @discardableResult
+    func edit(_ uri: String, _ path: String, method: String, body: [String: Any]) async -> Bool {
+        let id = uri.split(separator: ":").last.map(String.init) ?? ""
+        do {
+            try await call("playlists/\(id)\(path)", method: method, body: body)
+            message = nil
+            return true
+        } catch {
+            message = "O Spotify não deixou editar. Só dá para mudar playlists suas; saia e entre de novo se for uma delas."
+            return false
+        }
     }
 
     func loadDevices() async {
