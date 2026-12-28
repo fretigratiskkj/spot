@@ -226,9 +226,10 @@ struct Search: View {
     @AppStorage("searches") private var saved = ""
 
     private let categories: [(String, Color)] = [
-        ("Pop", .pink), ("MPB", .green), ("Sertanejo", .brown), ("Funk", .purple),
-        ("Rock", .red), ("Hip Hop", .orange), ("Pagode", .teal), ("Forró", .indigo),
-        ("Gospel", .blue), ("Eletrônica", .cyan), ("Samba", .mint), ("Indie", .gray)
+        ("Lançamentos", .red), ("Brasil", .indigo), ("Pop", .cyan), ("MPB", .blue),
+        ("Sertanejo", .orange), ("Funk", .blue), ("Samba", .green), ("Pagode", .mint),
+        ("Rock", .red), ("Hip Hop", .gray), ("Forró", .orange), ("Eletrônica", .purple),
+        ("Gospel", .teal), ("Indie", .pink), ("Romântica", .pink), ("Treino", .red)
     ]
     private var recent: [String] { saved.split(separator: "\n").map(String.init) }
 
@@ -245,7 +246,7 @@ struct Search: View {
                 }.padding()
             }
             .scrollDismissesKeyboard(.immediately)
-            .background { Color(white: 0.07).ignoresSafeArea() }
+            .background { Backdrop() }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $profile) {
                 NavigationStack {
@@ -271,32 +272,32 @@ struct Search: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack {
+            Text(target == nil ? "Explorar" : "Adicionar músicas").font(.largeTitle.bold())
+            Spacer()
             if target == nil {
                 Button { profile = true } label: {
                     Cover(url: spotify.me?.images?.first?.url, radius: 18).frame(width: 36)
                 }.buttonStyle(.plain).accessibilityLabel("Perfil")
             }
-            Text(target == nil ? "Buscar" : "Adicionar músicas").font(.title.bold())
         }
     }
 
     private var field: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.title3)
-            TextField("", text: $text, prompt: Text("O que você quer ouvir?").foregroundStyle(.black.opacity(0.7)))
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Músicas, artistas ou álbuns", text: $text)
                 .focused($typing)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
                 .onSubmit { remember() }
             if typing || !text.isEmpty {
-                Button("Cancelar", systemImage: "xmark") { text = ""; typing = false }.labelStyle(.iconOnly)
+                Button("Cancelar", systemImage: "xmark") { text = ""; typing = false }
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
             }
         }
-        .fontWeight(.semibold)
-        .foregroundStyle(.black).tint(.black)
-        .padding(.horizontal, 14).frame(height: 50)
-        .background(.white, in: .rect(cornerRadius: 6))
+        .padding(.horizontal, 16).frame(height: 48)
+        .glassEffect(.regular, in: .capsule)
     }
 
     @ViewBuilder private var history: some View {
@@ -313,44 +314,27 @@ struct Search: View {
     }
 
     @ViewBuilder private var browse: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
             ForEach(categories, id: \.0) { name, color in
                 Button {
                     text = name
                     if target == nil { filter = "Playlists" }
                 } label: {
-                    Text(name).font(.headline).foregroundStyle(.white).padding(12)
-                        .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
-                        .background(alignment: .bottomTrailing) {
-                            Cover(url: spotify.covers[name], radius: 4).frame(width: 68)
-                                .rotationEffect(.degrees(25)).offset(x: 14, y: 6)
-                        }
-                        .background(color)
-                        .clipShape(.rect(cornerRadius: 6))
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(name).font(.subheadline.bold()).lineLimit(2).minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
+                        Cover(url: spotify.covers[name], radius: 6).frame(width: 52)
+                            .shadow(radius: 6, y: 3).frame(maxHeight: .infinity, alignment: .bottom)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(12)
+                    .frame(height: 92)
+                    .background(LinearGradient(colors: [color.opacity(0.8), color.opacity(0.3)], startPoint: .top, endPoint: .bottom))
+                    .clipShape(.rect(cornerRadius: 14))
+                    .overlay { RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.1)) }
                 }.buttonStyle(.plain)
             }
         }
-        if target == nil && !spotify.artists.isEmpty {
-            Text("Seus artistas mais ouvidos").font(.title3.bold()).padding(.top, 8)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
-                    ForEach(spotify.artists, id: \.uri) { person in
-                        NavigationLink {
-                            ArtistView(item: Item(id: person.uri, name: person.name, detail: "Artista", url: person.images?.first?.url, round: true))
-                        } label: { poster(person) }.buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    private func poster(_ person: TopArtist) -> some View {
-        Color.gray.opacity(0.2)
-            .frame(width: 140, height: 210)
-            .overlay { AsyncImage(url: person.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
-            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom) }
-            .overlay(alignment: .bottomLeading) { Text(person.name).font(.headline).foregroundStyle(.white).padding(10) }
-            .clipShape(.rect(cornerRadius: 8))
     }
 
     @ViewBuilder private var found: some View {
@@ -553,24 +537,63 @@ struct Library: View {
 
 struct Liked: View {
     @Environment(Spotify.self) private var spotify
+    @AppStorage("accent") private var accent = "Rosa"
+    @State private var query = ""
+
+    private var shown: [Track] {
+        spotify.liked.filter { query.isEmpty || ($0.name + $0.artists.map(\.name).joined()).localizedCaseInsensitiveContains(query) }
+    }
+
     var body: some View {
-            List(Array(spotify.liked.enumerated()), id: \.offset) { index, track in
+        let list = shown
+        List {
+            VStack(alignment: .leading, spacing: 14) {
+                Image(systemName: "heart.fill").font(.system(size: 80)).foregroundStyle(.white)
+                    .frame(width: 200, height: 200)
+                    .background(LinearGradient(colors: [.indigo, .mint.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 14))
+                    .shadow(radius: 20, y: 10)
+                    .frame(maxWidth: .infinity)
+                Text("Músicas curtidas").font(.title.bold())
+                if let m = spotify.message { Text(m).font(.footnote) }
+                HStack(spacing: 24) {
+                    Text(spotify.liked.count == 50 ? "50 mais recentes" : "\(spotify.liked.count) músicas").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        Task { await spotify.play(tracks: list.map(\.uri)); await spotify.setting("/shuffle?state=true") }
+                    } label: { Image(systemName: "shuffle").font(.title3) }.accessibilityLabel("Aleatório")
+                    Button { Task { await spotify.play(tracks: list.map(\.uri)) } } label: {
+                        Image(systemName: "play.fill").font(.title2).foregroundStyle(.black)
+                            .frame(width: 56, height: 56)
+                            .background(accentColors[accent] ?? .pink, in: .circle)
+                    }.accessibilityLabel("Tocar")
+                }.buttonStyle(.borderless).disabled(list.isEmpty)
+            }
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            ForEach(Array(list.enumerated()), id: \.offset) { index, track in
                 Button {
-                    Task { await spotify.play(tracks: spotify.liked[index...].map(\.uri)) }
+                    Task { await spotify.play(tracks: list[index...].map(\.uri)) }
                 } label: {
                     HStack(spacing: 12) {
                         Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 48)
                         VStack(alignment: .leading) {
                             Text(track.name).lineLimit(1)
+                                .foregroundStyle(spotify.now?.item?.uri == track.uri ? (accentColors[accent] ?? .pink) : .primary)
                             Text(track.artists.map(\.name).joined(separator: ", "))
                                 .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    }
-                }.buttonStyle(.plain).addToPlaylist(track)
+                        Spacer(minLength: 0)
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .addToPlaylist(track)
             }
-            .listStyle(.plain)
-            .navigationTitle("Músicas curtidas")
-            .refreshable { await spotify.load() }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Encontrar nas curtidas")
+        .refreshable { await spotify.load() }
     }
 }
 
