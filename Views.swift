@@ -701,6 +701,8 @@ struct NowPlaying: View {
     @State private var bpm: Int?
     @State private var compact = false
 
+    @AppStorage("accent") private var accent = "Rosa"
+    private var tint: Color { accentColors[accent] ?? .pink }
     private var track: Track? { spotify.now?.item }
     private var art: URL? { track?.album?.images?.first?.url }
     private var playing: Bool { spotify.now?.is_playing == true }
@@ -841,7 +843,7 @@ struct NowPlaying: View {
                 let wanted = !saved
                 Task { if await spotify.setSaved(uri, wanted), track?.uri == uri { saved = wanted } }
             }
-            .labelStyle(.iconOnly).font(.title2).foregroundStyle(saved ? .pink : .white)
+            .labelStyle(.iconOnly).font(.title2).foregroundStyle(saved ? tint : .white)
         }
     }
 
@@ -850,23 +852,23 @@ struct NowPlaying: View {
         let mode = spotify.now?.repeat_state ?? "off"
         return HStack {
             Button("Aleatório", systemImage: "shuffle") { Task { await spotify.setting("/shuffle?state=\(!shuffle)") } }
-                .font(.title3).foregroundStyle(shuffle ? .green : .white)
+                .font(.title3).foregroundStyle(shuffle ? tint : .white)
             Spacer()
-            Button("Anterior", systemImage: "backward.end.fill") { Task { await spotify.previous() } }.font(.title)
+            Button("Anterior", systemImage: "backward.end.fill") { Task { await spotify.previous() } }.font(.title).foregroundStyle(tint)
             Spacer()
             Button {
                 Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
             } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").font(.title).foregroundStyle(.black)
-                    .frame(width: 68, height: 68).background(.white, in: .circle)
+                    .frame(width: 68, height: 68).background(tint, in: .circle)
             }.accessibilityLabel(playing ? "Pausar" : "Tocar")
             Spacer()
-            Button("Próxima", systemImage: "forward.end.fill") { Task { await spotify.command("next") } }.font(.title)
+            Button("Próxima", systemImage: "forward.end.fill") { Task { await spotify.command("next") } }.font(.title).foregroundStyle(tint)
             Spacer()
             Button("Repetir", systemImage: mode == "track" ? "repeat.1" : "repeat") {
                 let next = mode == "off" ? "context" : mode == "context" ? "track" : "off"
                 Task { await spotify.setting("/repeat?state=\(next)") }
-            }.font(.title3).foregroundStyle(mode == "off" ? .white : .green)
+            }.font(.title3).foregroundStyle(mode == "off" ? .white : tint)
         }
         .labelStyle(.iconOnly).buttonStyle(.plain)
     }
@@ -1023,22 +1025,47 @@ struct LyricsScreen: View {
 
 struct QueueView: View {
     @Environment(Spotify.self) private var spotify
+    @AppStorage("accent") private var accent = "Rosa"
     @State private var tracks: [Track]?
     var body: some View {
         NavigationStack {
             List {
-                if tracks == nil { ProgressView() }
-                else if tracks?.isEmpty == true { Text("Nada na fila.") }
-                ForEach(Array((tracks ?? []).enumerated()), id: \.offset) { _, track in
-                    VStack(alignment: .leading) {
-                        Text(track.name).lineLimit(1)
-                        Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
-                    }
+                if let current = spotify.now?.item {
+                    Section("Tocando agora") { row(current, playing: true) }
+                }
+                Section(tracks.map { "Na fila • \($0.count)" } ?? "Na fila") {
+                    if tracks == nil { ProgressView() }
+                    else if tracks?.isEmpty == true { Text("Nada na fila.") }
+                    ForEach(Array((tracks ?? []).enumerated()), id: \.offset) { _, track in row(track) }
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background { Backdrop() }
             .navigationTitle("A seguir")
-            .task { tracks = await spotify.queue() }
+            .task(id: spotify.now?.item?.uri) { tracks = await spotify.queue() }
         }
+    }
+
+    private func row(_ track: Track, playing: Bool = false) -> some View {
+        let tint = accentColors[accent] ?? .pink
+        return HStack(spacing: 12) {
+            Cover(url: track.album?.images?.first?.url, radius: 8).frame(width: 52)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.name).bold().lineLimit(1).foregroundStyle(playing ? tint : Color.primary)
+                Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                Text(track.album?.name ?? "").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if playing {
+                Image(systemName: "waveform").foregroundStyle(tint)
+                    .symbolEffect(.variableColor.iterative, isActive: spotify.now?.is_playing == true)
+            } else {
+                Text(String(format: "%d:%02d", track.duration_ms / 60000, track.duration_ms / 1000 % 60))
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
 }
 
@@ -1337,6 +1364,7 @@ extension View {
 
 struct CoverViewer: View {
     let url: URL?
+    @AppStorage("accent") private var accent = "Rosa"
     @Environment(\.dismiss) private var dismiss
     @State private var drag = CGSize.zero
     var body: some View {
@@ -1350,6 +1378,7 @@ struct CoverViewer: View {
                 .onEnded { _ in withAnimation(.spring) { drag = .zero } })
             .overlay(alignment: .topLeading) {
                 Button("Fechar", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).font(.title2).padding(24)
+                    .buttonStyle(.plain).foregroundStyle(accentColors[accent] ?? .pink)
             }
     }
 }
@@ -1723,9 +1752,9 @@ struct LikedByArtist: View {
                 Text(tracks.count == 1 ? "1 música curtida" : "\(tracks.count) músicas curtidas")
                     .font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
-                    Button { play(tracks.map(\.uri)) } label: { Label("Tocar", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                    Button { play(tracks.map(\.uri)) } label: { Label("Tocar", systemImage: "play.fill").foregroundStyle(.black).frame(maxWidth: .infinity) }
                         .buttonStyle(.glassProminent)
-                    Button { play(tracks.map(\.uri).shuffled()) } label: { Label("Aleatório", systemImage: "shuffle").frame(maxWidth: .infinity) }
+                    Button { play(tracks.map(\.uri).shuffled()) } label: { Label("Aleatório", systemImage: "shuffle").foregroundStyle(tint).frame(maxWidth: .infinity) }
                         .buttonStyle(.glass)
                 }.controlSize(.large).tint(tint)
                 if let m = spotify.message { Text(m).font(.footnote) }
