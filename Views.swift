@@ -778,6 +778,7 @@ struct NowPlaying: View {
     @State private var bpm: Int?
     @State private var compact = false
     @State private var back = 0
+    @State private var wide = false
     @State private var forward = 0
 
     @AppStorage("accent") private var accent = "Rosa"
@@ -975,6 +976,9 @@ struct NowPlaying: View {
                 Button("Atualizar lista", systemImage: "arrow.clockwise") { Task { await spotify.loadDevices() } }
             } label: { Image(systemName: "hifispeaker.and.homepod") }
             Spacer()
+            Button("Tela cheia deitada", systemImage: "rectangle.landscape.rotate") { wide = true }
+                .labelStyle(.iconOnly)
+                .fullScreenCover(isPresented: $wide) { LandscapePlayer() }
             Button("Letra", systemImage: "music.mic") { fullLyrics = true }.labelStyle(.iconOnly).disabled(lines.isEmpty)
             if let id = track?.uri.split(separator: ":").last, let url = URL(string: "https://open.spotify.com/track/\(id)") {
                 ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
@@ -2287,5 +2291,86 @@ struct Stats: View {
             }
         }
         .padding(14).background(.white.opacity(0.07), in: .rect(cornerRadius: 12))
+    }
+}
+
+/// Player deitado: a tela é girada por dentro, então não depende da rotação do iPhone.
+struct LandscapePlayer: View {
+    @Environment(Spotify.self) private var spotify
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("awake") private var awake = false
+    @State private var showLyrics = true
+
+    var body: some View {
+        GeometryReader { screen in
+            let width = screen.size.height, height = screen.size.width
+            HStack(spacing: 32) {
+                if showLyrics {
+                    VStack(spacing: 8) {
+                        art.frame(maxHeight: height * 0.42)
+                        controls
+                    }.frame(width: width * 0.36)
+                    LyricsView()
+                } else {
+                    art.frame(maxWidth: width * 0.45)
+                    controls
+                }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 12)
+            .overlay(alignment: .topLeading) {
+                Button("Fechar", systemImage: "chevron.down") { dismiss() }
+                    .labelStyle(.iconOnly).font(.title3).padding(16)
+            }
+            .frame(width: width, height: height)
+            .rotationEffect(.degrees(90))
+            .position(x: screen.size.width / 2, y: screen.size.height / 2)
+        }
+        .padding(.vertical, 40)
+        .foregroundStyle(.white)
+        .buttonStyle(Bounce())
+        .background {
+            ZStack {
+                Color.black
+                AsyncImage(url: spotify.now?.item?.album?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
+                    .blur(radius: 80).opacity(0.45)
+            }.ignoresSafeArea()
+        }
+        .statusBarHidden()
+        .animation(.smooth, value: showLyrics)
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake }
+    }
+
+    private var art: some View {
+        Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 14)
+            .aspectRatio(1, contentMode: .fit)
+            .shadow(radius: 20, y: 10)
+    }
+
+    private var controls: some View {
+        let track = spotify.now?.item
+        let playing = spotify.now?.is_playing == true
+        return VStack(spacing: 8) {
+            VStack(alignment: .leading) {
+                Text(track?.name ?? "Nada tocando").font(.headline).lineLimit(1)
+                Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").font(.subheadline).opacity(0.6).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            SeekBar(flat: true)
+            HStack {
+                Button("Aleatório", systemImage: "shuffle") { Task { await spotify.toggleShuffle() } }
+                    .opacity(spotify.now?.shuffle_state == true ? 1 : 0.45)
+                Spacer()
+                Button("Anterior", systemImage: "backward.fill") { Task { await spotify.previous() } }
+                Spacer()
+                Button(playing ? "Pausar" : "Tocar", systemImage: playing ? "pause.circle.fill" : "play.circle.fill") {
+                    Task { await spotify.togglePlay() }
+                }.font(.system(size: 44))
+                Spacer()
+                Button("Próxima", systemImage: "forward.fill") { Task { await spotify.command("next") } }
+                Spacer()
+                Button("Letra", systemImage: "music.mic") { showLyrics.toggle() }
+                    .opacity(showLyrics ? 1 : 0.45)
+            }.labelStyle(.iconOnly).font(.title3)
+        }
     }
 }
