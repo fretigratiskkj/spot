@@ -1382,7 +1382,14 @@ struct CoverViewer: View {
             .rotation3DEffect(.degrees(-drag.height / 8), axis: (x: 1, y: 0, z: 0))
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
+            .background {
+                ZStack {
+                    Color.black
+                    AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
+                        .blur(radius: 90).opacity(0.4)
+                    RadialGradient(colors: [.clear, .black], center: .center, startRadius: 100, endRadius: 500)
+                }.ignoresSafeArea()
+            }
             .gesture(DragGesture().onChanged { drag = $0.translation }
                 .onEnded { _ in withAnimation(.spring) { drag = .zero } })
             .overlay(alignment: .topLeading) {
