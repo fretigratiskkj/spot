@@ -32,7 +32,7 @@ struct Root: View {
                 await spotify.load()
                 while !Task.isCancelled {
                     await spotify.refresh()
-                    try? await Task.sleep(for: .seconds(3))
+                    try? await Task.sleep(for: .seconds(spotify.nextPoll))
                 }
             }
         } else {

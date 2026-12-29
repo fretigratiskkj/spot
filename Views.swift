@@ -2300,6 +2300,8 @@ struct LandscapePlayer: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("awake") private var awake = false
     @State private var showLyrics = true
+    @State private var appeared = false
+    @Namespace private var space
 
     var body: some View {
         GeometryReader { screen in
@@ -2307,16 +2309,19 @@ struct LandscapePlayer: View {
             HStack(spacing: 32) {
                 if showLyrics {
                     VStack(spacing: 8) {
-                        art.frame(maxHeight: height * 0.42)
-                        controls
+                        art.frame(maxHeight: height * 0.42).matchedGeometryEffect(id: "art", in: space)
+                        controls.matchedGeometryEffect(id: "controls", in: space, properties: .position)
                     }.frame(width: width * 0.36)
-                    LyricsView()
+                    LyricsView().transition(.move(edge: .trailing).combined(with: .opacity))
                 } else {
-                    art.frame(maxWidth: width * 0.45)
-                    controls
+                    art.frame(maxWidth: width * 0.45).matchedGeometryEffect(id: "art", in: space)
+                    controls.matchedGeometryEffect(id: "controls", in: space, properties: .position)
+                        .transition(.opacity)
                 }
             }
-            .padding(.horizontal, 24).padding(.vertical, 12)
+            .padding(.leading, 64).padding(.trailing, 24).padding(.vertical, 12)
+            .scaleEffect(appeared ? 1 : 0.92)
+            .opacity(appeared ? 1 : 0)
             .overlay(alignment: .topLeading) {
                 Button("Fechar", systemImage: "chevron.down") { dismiss() }
                     .labelStyle(.iconOnly).font(.title3).padding(16)
@@ -2336,15 +2341,23 @@ struct LandscapePlayer: View {
             }.ignoresSafeArea()
         }
         .statusBarHidden()
-        .animation(.smooth, value: showLyrics)
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .animation(.spring(response: 0.6, dampingFraction: 0.82), value: showLyrics)
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) { appeared = true }
+        }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake }
     }
 
     private var art: some View {
         Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 14)
             .aspectRatio(1, contentMode: .fit)
+            .id(spotify.now?.item?.uri)
+            .transition(.scale(scale: 0.85).combined(with: .opacity))
+            .scaleEffect(spotify.now?.is_playing == true ? 1 : 0.9)
             .shadow(radius: 20, y: 10)
+            .animation(.spring(response: 0.55, dampingFraction: 0.7), value: spotify.now?.is_playing)
+            .animation(.spring(response: 0.55, dampingFraction: 0.8), value: spotify.now?.item?.uri)
     }
 
     private var controls: some View {
@@ -2355,6 +2368,8 @@ struct LandscapePlayer: View {
                 Text(track?.name ?? "Nada tocando").font(.headline).lineLimit(1)
                 Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").font(.subheadline).opacity(0.6).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
+            .contentTransition(.opacity)
+            .animation(.smooth, value: track?.uri)
             SeekBar(flat: true)
             HStack {
                 Button("Aleatório", systemImage: "shuffle") { Task { await spotify.toggleShuffle() } }
@@ -2364,7 +2379,7 @@ struct LandscapePlayer: View {
                 Spacer()
                 Button(playing ? "Pausar" : "Tocar", systemImage: playing ? "pause.circle.fill" : "play.circle.fill") {
                     Task { await spotify.togglePlay() }
-                }.font(.system(size: 44))
+                }.font(.system(size: 44)).contentTransition(.symbolEffect(.replace))
                 Spacer()
                 Button("Próxima", systemImage: "forward.fill") { Task { await spotify.command("next") } }
                 Spacer()

@@ -158,22 +158,34 @@ private enum Keychain {
         try JSONDecoder().decode(T.self, from: try await call(path))
     }
 
+    /// Quanto esperar até a próxima consulta: menos quando a música está acabando.
+    var nextPoll: Double {
+        guard now?.is_playing == true, let item = now?.item else { return 3 }
+        let left = Double(item.duration_ms - (now?.progress_ms ?? 0)) / 1000 - Date.now.timeIntervalSince(fetched)
+        return min(3, max(0.5, left + 0.3))
+    }
+
     func load() async {
         do {
-            let a: Page<SavedAlbum> = try await get("me/albums?limit=50")
-            let p: Page<Playlist> = try await get("me/playlists?limit=50")
-            let t: Page<SavedTrack> = try await get("me/tracks?limit=50")
+            async let albumPage: Page<SavedAlbum> = get("me/albums?limit=50")
+            async let playlistPage: Page<Playlist> = get("me/playlists?limit=50")
+            async let likedPage: Page<SavedTrack> = get("me/tracks?limit=50")
+            async let profile: Me = get("me")
+            async let following: Following = get("me/following?type=artist&limit=50")
+            async let played: Page<SavedTrack> = get("me/player/recently-played?limit=30")
+            async let topPage: Page<TopArtist> = get("me/top/artists?limit=20")
+            let (a, p, t) = try await (albumPage, playlistPage, likedPage)
             albums = a.items.map(\.album); playlists = p.items
             if liked.count <= 50 || t.items.count < 50 { liked = t.items.map(\.track) }
             if t.items.count == 50 { Task { await loadAllLiked() } }
             message = nil
-            me = try? await get("me")
-            if let f: Following = try? await get("me/following?type=artist&limit=50") { followed = f.artists.items }
-            if let r: Page<SavedTrack> = try? await get("me/player/recently-played?limit=30") {
+            me = try? await profile
+            if let f = try? await following { followed = f.artists.items }
+            if let r = try? await played {
                 var seen = Set<String>()
                 recent = r.items.map(\.track).filter { seen.insert($0.album?.uri ?? $0.uri).inserted }
             }
-            if let top: Page<TopArtist> = try? await get("me/top/artists?limit=20") { artists = top.items }
+            if let top = try? await topPage { artists = top.items }
         } catch { message = "Não deu para carregar sua biblioteca. Puxe para tentar de novo." }
     }
 
@@ -478,6 +490,12 @@ private enum Keychain {
 
     func command(_ name: String, method: String = "POST", body: [String: Any]? = nil, retry: Bool = true) async {
         lastError = ""
+        if retry, (try? await call("me/player/\(name)", method: method, body: body)) != nil {
+            message = nil
+            try? await Task.sleep(for: .milliseconds(250))
+            await refresh()
+            return
+        }
         do {
             let d: Devices = try await get("me/player/devices")
             guard let id = (d.devices.first { $0.is_active } ?? d.devices.first { $0.type == "Smartphone" } ?? d.devices.first)?.id else {
