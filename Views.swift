@@ -60,6 +60,7 @@ struct Item: Identifiable {
 struct Home: View {
     @Environment(Spotify.self) private var spotify
     @AppStorage("corner") private var corner = 10.0
+    @Namespace private var space
     @State private var filter = "Tudo"
     @State private var profile = false
     @AppStorage("accent") private var accent = "Rosa"
@@ -154,9 +155,13 @@ struct Home: View {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(items) { item in
                         if item.round {
-                            NavigationLink { ArtistView(item: item) } label: { card(item) }.buttonStyle(.plain)
+                            NavigationLink { ArtistView(item: item).navigationTransition(.zoom(sourceID: title + item.id, in: space)) } label: {
+                                card(item).matchedTransitionSource(id: title + item.id, in: space)
+                            }.buttonStyle(Press())
                         } else {
-                            NavigationLink { Detail(item: item) } label: { card(item) }.buttonStyle(.plain)
+                            NavigationLink { Detail(item: item).navigationTransition(.zoom(sourceID: title + item.id, in: space)) } label: {
+                                card(item).matchedTransitionSource(id: title + item.id, in: space)
+                            }.buttonStyle(Press())
                         }
                     }
                 }.padding(.horizontal)
@@ -553,8 +558,9 @@ struct Library: View {
 
     private var items: [Item] {
         var all: [Item] = []
-        if filter == "" || filter == "Playlists" {
-            all += spotify.playlists.map { Item(id: $0.uri, name: $0.name, detail: "Playlist • " + ($0.owner?.display_name ?? ""), url: $0.images?.first?.url) }
+        if filter == "" || filter == "Playlists" || filter == "Salvas" {
+            let lists = spotify.playlists.filter { filter == "" || spotify.owns($0.uri) == (filter == "Playlists") }
+            all += lists.map { Item(id: $0.uri, name: $0.name, detail: (spotify.owns($0.uri) ? "Playlist • " : "Salva • ") + ($0.owner?.display_name ?? ""), url: $0.images?.first?.url) }
         }
         if filter == "" || filter == "Álbuns" {
             all += spotify.albums.map { Item(id: $0.uri, name: $0.name, detail: "Álbum • " + ($0.artists?.first?.name ?? ""), url: $0.images?.first?.url) }
@@ -576,10 +582,10 @@ struct Library: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        ForEach(["Playlists", "Álbuns", "Artistas"], id: \.self) { name in
+                        ForEach(["Playlists", "Salvas", "Álbuns", "Artistas"], id: \.self) { name in
                             Button(name) { filter = filter == name ? "" : name }
                                 .font(.subheadline.bold())
-                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
                                 .foregroundStyle(filter == name ? .black : .white)
                                 .background(filter == name ? Color.white : Color.white.opacity(0.12), in: .capsule)
                         }
@@ -718,6 +724,7 @@ struct MiniPlayer: View {
             Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 6).frame(width: 32)
             VStack(alignment: .leading, spacing: 0) {
                 Text(spotify.now?.item?.name ?? "Nada tocando").font(.subheadline.bold()).lineLimit(1)
+                    .contentTransition(.opacity).animation(.smooth, value: spotify.now?.item?.uri)
                 if let track = spotify.now?.item {
                     Text(track.artists.map(\.name).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -773,6 +780,11 @@ struct NowPlaying: View {
             VStack(spacing: 20) {
                 topBar
                 Cover(url: art, radius: 22)
+                    .id(art)
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    .scaleEffect(playing ? 1 : 0.86)
+                    .animation(.spring(response: 0.5, dampingFraction: 0.7), value: playing)
+                    .animation(.smooth(duration: 0.45), value: art)
                     .onTapGesture { zoom = true }
                     .shadow(radius: 24, y: 12)
                     .padding(.vertical, 12)
@@ -1157,7 +1169,7 @@ struct Detail: View {
         return all
     }
     @State private var picked: PhotosPickerItem?
-    private var editable: Bool { item.id.contains(":playlist:") }
+    private var editable: Bool { item.id.contains(":playlist:") && spotify.owns(item.id) }
 
     var body: some View {
         List {
@@ -1421,7 +1433,7 @@ struct AddToPlaylist: ViewModifier {
     func body(content: Content) -> some View {
         content.contextMenu {
             Menu("Adicionar à playlist", systemImage: "text.badge.plus") {
-                ForEach(spotify.playlists, id: \.uri) { list in
+                ForEach(spotify.playlists.filter { spotify.owns($0.uri) }, id: \.uri) { list in
                     Button(list.name) { Task { await spotify.edit(list.uri, "/items", method: "POST", body: ["uris": [track.uri]]) } }
                 }
             }
@@ -1784,30 +1796,69 @@ struct Episodes: View {
     @AppStorage("accent") private var accent = "Rosa"
     @State private var episodes: [Episode]?
     @State private var loading = true
+    @State private var zoom = false
+
+    private var tint: Color { accentColors[accent] ?? .pink }
+    private var art: URL? { show.images?.first?.url }
 
     var body: some View {
         List {
+            header
             if loading { ProgressView() }
             else if episodes == nil { Text("Não deu para carregar os episódios.") }
-            if let m = spotify.message { Text(m).font(.footnote) }
             ForEach(episodes ?? [], id: \.uri) { episode in
-                Button { Task { await spotify.play(episode) } } label: {
-                    HStack(spacing: 12) {
-                        Cover(url: episode.images?.first?.url, radius: 8).frame(width: 56)
-                        VStack(alignment: .leading, spacing: 4) {
-                        Text(episode.name).lineLimit(2)
-                            .foregroundStyle(spotify.now?.item?.uri == episode.uri ? (accentColors[accent] ?? .pink) : Color.primary)
-                        Text(detail(episode)).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                }.buttonStyle(.plain).listRowBackground(Color.clear)
+                Button { Task { await spotify.play(episode) } } label: { row(episode) }
+                    .buttonStyle(PressStyle()).listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
+        .animation(.smooth, value: spotify.now?.item?.uri)
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
-        .navigationTitle(show.name)
+        .navigationBarTitleDisplayMode(.inline)
         .task { episodes = await spotify.episodes(of: show.id); loading = false }
+    }
+
+    private var header: some View {
+        VStack(spacing: 12) {
+            Cover(url: art, radius: 14).frame(width: 220).shadow(radius: 20, y: 10)
+                .onTapGesture { zoom = true }
+                .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(show.name).font(.title2.bold())
+                Text(show.publisher ?? "Podcast").font(.subheadline).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if let m = spotify.message { Text(m).font(.footnote) }
+            HStack {
+                ShareLink(item: URL(string: "https://open.spotify.com/show/" + show.id)!) {
+                    Image(systemName: "square.and.arrow.up")
+                }.accessibilityLabel("Compartilhar").tint(.secondary)
+                Spacer()
+                Button {
+                    let list = episodes ?? []
+                    if let next = list.first(where: { $0.resume_point?.fully_played != true }) ?? list.first {
+                        Task { await spotify.play(next) }
+                    }
+                } label: {
+                    Image(systemName: "play.fill").font(.title2).foregroundStyle(.black)
+                        .frame(width: 56, height: 56).background(tint, in: .circle)
+                }.accessibilityLabel("Tocar")
+            }.buttonStyle(.borderless).font(.title3)
+        }
+        .frame(maxWidth: .infinity)
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    }
+
+    private func row(_ episode: Episode) -> some View {
+        HStack(spacing: 12) {
+            Cover(url: episode.images?.first?.url, radius: 8).frame(width: 56)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(episode.name).lineLimit(2)
+                    .foregroundStyle(spotify.now?.item?.uri == episode.uri ? tint : Color.primary)
+                Text(detail(episode)).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
     }
 
     private func detail(_ e: Episode) -> String {
@@ -1919,5 +1970,14 @@ struct HomePodcasts: View {
         else if shows?.isEmpty != false { Text("Nenhum podcast para mostrar.").padding(.horizontal) }
         }
         .task { shows = await spotify.shows(); loading = false }
+    }
+}
+
+/// Os cartões encolhem de leve enquanto o dedo está neles.
+struct Press: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.spring(response: 0.35, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }

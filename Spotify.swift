@@ -9,7 +9,7 @@ private let scopes = "user-read-playback-position user-library-read playlist-rea
 struct Art: Decodable { let url: URL }
 struct Artist: Decodable { let name: String; let uri: String? }
 struct TopArtist: Decodable { let uri: String; let name: String; let images: [Art]? }
-struct Me: Decodable { let display_name: String?; let images: [Art]? }
+struct Me: Decodable { let id: String?; let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
 struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
 struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
@@ -32,7 +32,7 @@ struct Show: Decodable { let id: String; let name: String; let publisher: String
 struct SavedShow: Decodable { let show: Show }
 struct Resume: Decodable { let resume_position_ms: Int; let fully_played: Bool }
 struct Episode: Decodable { let uri: String; let name: String; let duration_ms: Int; let release_date: String?; let images: [Art]?; let resume_point: Resume? }
-struct Owner: Decodable { let display_name: String? }
+struct Owner: Decodable { let id: String?; let display_name: String? }
 struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
 struct Following: Decodable { let artists: Page<TopArtist> }
 struct Page<T: Decodable>: Decodable { let items: [T] }
@@ -236,6 +236,12 @@ private enum Keychain {
             let found: Results? = try? await get("search?" + (c.percentEncodedQuery ?? ""))
             if let url = found?.albums?.items.first?.images?.first?.url { covers[name] = url }
         }
+    }
+
+    /// Só dá para editar playlist criada por você. As salvas são só para ouvir.
+    func owns(_ uri: String) -> Bool {
+        guard let mine = me?.id else { return false }
+        return playlists.first { $0.uri == uri }?.owner?.id == mine
     }
 
     func shows() async -> [Show]? {
