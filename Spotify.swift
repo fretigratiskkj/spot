@@ -154,7 +154,7 @@ private enum Keychain {
         return data
     }
 
-    private func get<T: Decodable>(_ path: String) async throws -> T {
+    func get<T: Decodable>(_ path: String) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await call(path))
     }
 
