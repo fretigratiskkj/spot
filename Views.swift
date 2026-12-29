@@ -201,7 +201,6 @@ struct Profile: View {
     var body: some View {
         Form {
             switch page {
-            case "Estatísticas": Stats()
             case "Temas": themes
             case "Aparência": appearance
             case "Letras": lyrics
@@ -226,7 +225,7 @@ struct Profile: View {
             Button("Mudar foto e nome no Spotify") { open() }
         }
         Section {
-            link("Estatísticas", "chart.bar")
+            NavigationLink { Stats() } label: { Label("Estatísticas", systemImage: "chart.bar") }
             link("Temas", "paintpalette")
             link("Aparência", "slider.horizontal.3")
             link("Letras", "quote.bubble")
@@ -1211,9 +1210,6 @@ struct Detail: View {
                     Menu {
                         Picker("Classificar", selection: $sorting) { ForEach(["Original", "Título", "Artista"], id: \.self) { Text($0).tag($0) } }
                     } label: { Image(systemName: "arrow.up.arrow.down") }.accessibilityLabel("Classificar")
-                    Button { UIPasteboard.general.string = "spotfreti://play?uri=" + item.id; spotify.message = "Link do atalho copiado." } label: {
-                        Image(systemName: "bolt")
-                    }.accessibilityLabel("Copiar link de atalho")
                     Spacer()
                     Button {
                         Task { await spotify.play(context: item.id); await spotify.setting("/shuffle?state=true") }
@@ -2072,77 +2068,152 @@ struct MixedBadge: View {
 
 struct LyricCard: View {
     @Environment(Spotify.self) private var spotify
+    @Environment(\.dismiss) private var dismiss
     let track: Track
     @State private var lines: [Line] = []
     @State private var chosen: Set<Int> = []
+    @State private var tone = Color(white: 0.3)
     @State private var cover: UIImage?
-    @State private var image: UIImage?
     @State private var loading = true
+    @State private var next = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                if loading { ProgressView() }
-                else if lines.isEmpty { Text("Sem letra para esta música.") }
-                ForEach(lines.filter { !$0.text.isEmpty }) { line in
-                    Button { toggle(line.id) } label: {
-                        HStack {
-                            Text(line.text)
-                            Spacer()
-                            if chosen.contains(line.id) { Image(systemName: "checkmark") }
-                        }
-                    }.foregroundStyle(.primary)
+        VStack(spacing: 12) {
+            HStack {
+                Button("Fechar", systemImage: "chevron.down") { dismiss() }.labelStyle(.iconOnly).font(.title2)
+                Spacer()
+                VStack {
+                    Text("Selecionar letra").font(.subheadline.bold())
+                    Text("\(chosen.count) de 4 linhas").font(.footnote.bold())
                 }
+                Spacer()
+                Color.clear.frame(width: 28, height: 1)
+            }.padding()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if loading { ProgressView() }
+                    else if lines.isEmpty { Text("Sem letra para esta música.") }
+                    ForEach(lines.filter { !$0.text.isEmpty }) { line in
+                        let on = chosen.contains(line.id)
+                        Button {
+                            if on { chosen.remove(line.id) } else if chosen.count < 4 { chosen.insert(line.id) }
+                        } label: {
+                            Text(line.text).font(.title2.bold()).multilineTextAlignment(.leading)
+                                .foregroundStyle(on ? tone : .black.opacity(0.45))
+                                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(on ? Color.black : .clear, in: .rect(cornerRadius: 16))
+                        }.buttonStyle(PressStyle())
+                    }
+                }.padding(.horizontal)
             }
-            .navigationTitle("Até 4 versos")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if let image {
-                    ShareLink(item: Image(uiImage: image), preview: SharePreview(track.name, image: Image(uiImage: image)))
-                }
+            Button { next = true } label: {
+                Text("Continuar").font(.headline).foregroundStyle(.black)
+                    .padding(.horizontal, 36).padding(.vertical, 16).background(.white, in: .capsule)
             }
+            .buttonStyle(Bounce()).disabled(chosen.isEmpty).opacity(chosen.isEmpty ? 0.5 : 1)
+        }
+        .foregroundStyle(.black)
+        .background { tone.ignoresSafeArea() }
+        .animation(.snappy, value: chosen)
+        .sheet(isPresented: $next) {
+            SharePreviewSheet(track: track, verses: lines.filter { chosen.contains($0.id) }.map(\.text).joined(separator: "\n"), cover: cover, tone: tone)
         }
         .task {
             lines = await spotify.lyrics(for: track)
             loading = false
-            if let url = track.album?.images?.first?.url, let (data, _) = try? await URLSession.shared.data(from: url) {
-                cover = UIImage(data: data)
-                render()
+            guard let url = track.album?.images?.first?.url else { return }
+            if let color = await averageColor(url) {
+                var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+                tone = Color(hue: h, saturation: min(s, 0.6), brightness: max(b, 0.6))
             }
+            if let (data, _) = try? await URLSession.shared.data(from: url) { cover = UIImage(data: data) }
         }
     }
+}
 
-    private func toggle(_ id: Int) {
-        if chosen.contains(id) { chosen.remove(id) } else if chosen.count < 4 { chosen.insert(id) }
-        render()
+struct SharePreviewSheet: View {
+    let track: Track
+    let verses: String
+    let cover: UIImage?
+    let tone: Color
+    @State private var kind = "Letra"
+    @State private var style = 0
+
+    private var names: String { track.artists.map(\.name).joined(separator: ", ") }
+    private var ink: Color { kind == "Letra" && style == 0 ? .black : .white }
+    private var fill: AnyShapeStyle {
+        style == 0 ? AnyShapeStyle(tone) : style == 1 ? AnyShapeStyle(LinearGradient(colors: [tone, .black], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color(white: 0.04))
     }
 
-    private func render() {
-        if chosen.isEmpty { image = nil; return }
-        let verses = lines.filter { chosen.contains($0.id) }.map(\.text).joined(separator: "\n")
-        let card = VStack(alignment: .leading, spacing: 24) {
-            HStack(spacing: 12) {
-                if let cover { Image(uiImage: cover).resizable().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 8)) }
-                VStack(alignment: .leading) {
-                    Text(track.name).font(.headline).lineLimit(1)
-                    Text(track.artists.map(\.name).joined(separator: ", ")).font(.subheadline).opacity(0.7).lineLimit(1)
+    @ViewBuilder private var art: some View {
+        if let cover { Image(uiImage: cover).resizable().scaledToFit().clipShape(.rect(cornerRadius: 8)) }
+    }
+
+    private var card: some View {
+        Group {
+            if kind == "Letra" {
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack(spacing: 12) {
+                        art.frame(width: 52, height: 52)
+                        VStack(alignment: .leading) {
+                            Text(track.name).bold().lineLimit(1)
+                            Text(names).font(.subheadline).lineLimit(1)
+                        }
+                    }
+                    Text(verses).font(.title2.bold())
+                    Text("Spot").font(.headline)
+                }.padding(24)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    art
+                    Text(track.name).font(.title3.bold()).lineLimit(2)
+                    Text(names).opacity(0.7).lineLimit(1)
+                    Text("Spot").font(.headline)
                 }
-            }
-            Text(verses).font(.title.bold())
-        }
-        .foregroundStyle(.white)
-        .padding(28)
-        .frame(width: 360, alignment: .leading)
-        .background {
-            ZStack {
-                Color.black
-                if let cover { Image(uiImage: cover).resizable().scaledToFill().blur(radius: 50).opacity(0.6) }
+                .padding(20).background(.black.opacity(0.65), in: .rect(cornerRadius: 12)).padding(30)
             }
         }
-        .clipped()
+        .foregroundStyle(ink)
+        .frame(width: 320)
+        .background(fill, in: .rect(cornerRadius: 24))
+    }
+
+    @MainActor private var rendered: Image {
         let renderer = ImageRenderer(content: card)
         renderer.scale = 3
-        image = renderer.uiImage
+        return Image(uiImage: renderer.uiImage ?? UIImage())
+    }
+
+    var body: some View {
+        let image = rendered
+        VStack(spacing: 18) {
+            ScrollView { card.padding(.top, 24) }
+            Picker("Tipo", selection: $kind) {
+                Text("Música").tag("Música")
+                Text("Letra").tag("Letra")
+            }.pickerStyle(.segmented).frame(width: 200)
+            HStack(spacing: 24) {
+                ForEach(0..<3, id: \.self) { index in
+                    Button { style = index } label: {
+                        Circle().fill(index == 0 ? AnyShapeStyle(tone) : index == 1 ? AnyShapeStyle(LinearGradient(colors: [tone, .black], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.black))
+                            .frame(width: 44, height: 44)
+                            .overlay { Circle().stroke(.white.opacity(style == index ? 1 : 0.25), lineWidth: 3) }
+                    }.accessibilityLabel("Cor \(index + 1)")
+                }
+            }
+            HStack(spacing: 40) {
+                Button {
+                    UIPasteboard.general.string = "https://open.spotify.com/" + track.uri.split(separator: ":").dropFirst().joined(separator: "/")
+                } label: { Label("Copiar link", systemImage: "link") }
+                ShareLink(item: image, preview: SharePreview(track.name, image: image)) {
+                    Label("Compartilhar", systemImage: "square.and.arrow.up")
+                }
+            }.font(.headline).foregroundStyle(.white)
+        }
+        .padding(.bottom)
+        .animation(.snappy, value: style)
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -2154,43 +2225,67 @@ struct Stats: View {
     @State private var loading = true
 
     var body: some View {
-        Section {
-            Picker("Período", selection: $range) {
-                Text("1 mês").tag("short_term")
-                Text("6 meses").tag("medium_term")
-                Text("1 ano").tag("long_term")
-            }
-            .pickerStyle(.segmented)
-            .task(id: range) { await load() }
-            if loading { ProgressView() }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Picker("Período", selection: $range) {
+                    Text("4 semanas").tag("short_term")
+                    Text("6 meses").tag("medium_term")
+                    Text("1 ano").tag("long_term")
+                }.pickerStyle(.segmented)
+                if loading { ProgressView().frame(maxWidth: .infinity) }
+                else if tracks.isEmpty && artists.isEmpty { Text("Sem dados para este período.") }
+                HStack(alignment: .top, spacing: 12) {
+                    if let top = artists.first { big("Artista mais ouvido", top.name, top.images?.first?.url, radius: 100) }
+                    if let top = tracks.first { big("Música mais ouvida", top.name, top.album?.images?.first?.url, radius: 8) }
+                }
+                if !artists.isEmpty {
+                    list("Artistas mais ouvidos", artists.map { ($0.name, "Artista", $0.images?.first?.url) }, radius: 24)
+                }
+                if !tracks.isEmpty {
+                    list("Músicas mais ouvidas", tracks.map { ($0.name, $0.artists.first?.name ?? "", $0.album?.images?.first?.url) }, radius: 6)
+                }
+            }.padding()
         }
-        Section("Artistas") {
-            ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                row(index, artist.name, artist.images?.first?.url)
-            }
-        }
-        Section("Músicas") {
-            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
-                row(index, track.name, track.album?.images?.first?.url)
-            }
-        }
+        .background { Color(white: 0.07).ignoresSafeArea() }
+        .navigationTitle("Estatísticas musicais")
+        .task(id: range) { await load() }
     }
 
     private func load() async {
         loading = true
         let songs: Page<Track>? = try? await spotify.get("me/top/tracks?limit=10&time_range=\(range)")
-        let people: Page<TopArtist>? = try? await spotify.get("me/top/artists?limit=5&time_range=\(range)")
+        let people: Page<TopArtist>? = try? await spotify.get("me/top/artists?limit=10&time_range=\(range)")
         if Task.isCancelled { return }
         tracks = songs?.items ?? []
         artists = people?.items ?? []
         loading = false
     }
 
-    private func row(_ index: Int, _ name: String, _ url: URL?) -> some View {
-        HStack(spacing: 12) {
-            Text("\(index + 1)").bold().frame(width: 24)
-            Cover(url: url, radius: 8).frame(width: 44)
-            Text(name).lineLimit(1)
+    private func big(_ title: String, _ name: String, _ url: URL?, radius: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.footnote.bold()).foregroundStyle(.secondary)
+            Text(name).font(.title3.bold()).lineLimit(2, reservesSpace: true)
+            Cover(url: url, radius: radius)
         }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.07), in: .rect(cornerRadius: 12))
+    }
+
+    private func list(_ title: String, _ rows: [(String, String, URL?)], radius: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                HStack(spacing: 12) {
+                    Text("\(index + 1)").bold().frame(width: 24)
+                    Cover(url: row.2, radius: radius).frame(width: 48)
+                    VStack(alignment: .leading) {
+                        Text(row.0).bold().lineLimit(1)
+                        Text(row.1).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(14).background(.white.opacity(0.07), in: .rect(cornerRadius: 12))
     }
 }
