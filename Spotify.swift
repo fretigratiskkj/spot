@@ -146,7 +146,9 @@ private enum Keychain {
         let (data, response) = try await URLSession.shared.data(for: r)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            lastError = "\(code): \(String(decoding: data.prefix(160), as: UTF8.self))"
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let reason = (json?["error"] as? [String: Any])?["message"] as? String
+            lastError = "\(code): \(reason ?? String(decoding: data.prefix(160), as: UTF8.self))"
             throw URLError(.badServerResponse)
         }
         return data
@@ -353,7 +355,7 @@ private enum Keychain {
 
     func setting(_ path: String, body: [String: Any]? = nil) async {
         do { try await call("me/player" + path, method: "PUT", body: body) }
-        catch { message = "Toque uma música antes de mudar isso." }
+        catch { hold = .distantPast; message = "O Spotify recusou a mudança. Erro \(lastError)" }
         try? await Task.sleep(for: .milliseconds(500))
         await refresh(); await loadDevices()
     }
@@ -434,6 +436,35 @@ private enum Keychain {
         now = Playback(is_playing: true, progress_ms: 0, item: item, shuffle_state: now?.shuffle_state, repeat_state: now?.repeat_state)
         fetched = .now
         hold = .now + 2
+    }
+
+    /// Muda a tela na hora; o Spotify confirma depois.
+    private func guess(playing: Bool? = nil, shuffle: Bool? = nil, mode: String? = nil) {
+        guard let old = now else { return }
+        let progress = Int(position() * 1000)
+        now = Playback(is_playing: playing ?? old.is_playing, progress_ms: progress, item: old.item,
+                       shuffle_state: shuffle ?? old.shuffle_state, repeat_state: mode ?? old.repeat_state)
+        fetched = .now
+        hold = .now + 2
+    }
+
+    func togglePlay() async {
+        let playing = now?.is_playing == true
+        guess(playing: !playing)
+        if playing { await command("pause", method: "PUT") } else { await command("play", method: "PUT") }
+    }
+
+    func toggleShuffle() async {
+        let on = !(now?.shuffle_state ?? false)
+        guess(shuffle: on)
+        await setting("/shuffle?state=\(on)")
+    }
+
+    func cycleRepeat() async {
+        let old = now?.repeat_state ?? "off"
+        let next = old == "off" ? "context" : old == "context" ? "track" : "off"
+        guess(mode: next)
+        await setting("/repeat?state=\(next)")
     }
 
     func command(_ name: String, method: String = "POST", body: [String: Any]? = nil, retry: Bool = true) async {

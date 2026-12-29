@@ -663,11 +663,8 @@ struct MiniPlayer: View {
             Spacer()
             Button(spotify.now?.is_playing == true ? "Pausar" : "Tocar",
                    systemImage: spotify.now?.is_playing == true ? "pause.fill" : "play.fill") {
-                Task {
-                    if spotify.now?.is_playing == true { await spotify.command("pause", method: "PUT") }
-                    else { await spotify.play() }
-                }
-            }.labelStyle(.iconOnly)
+                Task { await spotify.togglePlay() }
+            }.labelStyle(.iconOnly).buttonStyle(Bounce()).contentTransition(.symbolEffect(.replace))
         }
         .padding(.horizontal)
         .contentShape(.rect)
@@ -700,6 +697,8 @@ struct NowPlaying: View {
     @State private var upNext: Track?
     @State private var bpm: Int?
     @State private var compact = false
+    @State private var back = 0
+    @State private var forward = 0
 
     @AppStorage("accent") private var accent = "Rosa"
     private var tint: Color { accentColors[accent] ?? .pink }
@@ -841,9 +840,12 @@ struct NowPlaying: View {
             Button(saved ? "Remover das curtidas" : "Curtir", systemImage: saved ? "heart.fill" : "heart") {
                 guard let uri = track?.uri else { return }
                 let wanted = !saved
-                Task { if await spotify.setSaved(uri, wanted), track?.uri == uri { saved = wanted } }
+                saved = wanted
+                Task { if await !spotify.setSaved(uri, wanted), track?.uri == uri { saved = !wanted } }
             }
             .labelStyle(.iconOnly).font(.title2).foregroundStyle(saved ? tint : .white)
+            .buttonStyle(Bounce()).contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.bounce, value: saved)
         }
     }
 
@@ -851,26 +853,29 @@ struct NowPlaying: View {
         let shuffle = spotify.now?.shuffle_state == true
         let mode = spotify.now?.repeat_state ?? "off"
         return HStack {
-            Button("Aleatório", systemImage: "shuffle") { Task { await spotify.setting("/shuffle?state=\(!shuffle)") } }
+            Button("Aleatório", systemImage: "shuffle") { Task { await spotify.toggleShuffle() } }
                 .font(.title3).foregroundStyle(shuffle ? tint : .white)
+                .symbolEffect(.bounce, value: shuffle)
             Spacer()
-            Button("Anterior", systemImage: "backward.end.fill") { Task { await spotify.previous() } }.font(.title).foregroundStyle(tint)
+            Button("Anterior", systemImage: "backward.end.fill") { back += 1; Task { await spotify.previous() } }
+                .font(.title).foregroundStyle(tint).symbolEffect(.bounce, value: back)
             Spacer()
-            Button {
-                Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
-            } label: {
+            Button { Task { await spotify.togglePlay() } } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").font(.title).foregroundStyle(.black)
+                    .contentTransition(.symbolEffect(.replace))
                     .frame(width: 68, height: 68).background(tint, in: .circle)
             }.accessibilityLabel(playing ? "Pausar" : "Tocar")
             Spacer()
-            Button("Próxima", systemImage: "forward.end.fill") { Task { await spotify.command("next") } }.font(.title).foregroundStyle(tint)
+            Button("Próxima", systemImage: "forward.end.fill") { forward += 1; Task { await spotify.command("next") } }
+                .font(.title).foregroundStyle(tint).symbolEffect(.bounce, value: forward)
             Spacer()
-            Button("Repetir", systemImage: mode == "track" ? "repeat.1" : "repeat") {
-                let next = mode == "off" ? "context" : mode == "context" ? "track" : "off"
-                Task { await spotify.setting("/repeat?state=\(next)") }
-            }.font(.title3).foregroundStyle(mode == "off" ? .white : tint)
+            Button("Repetir", systemImage: mode == "track" ? "repeat.1" : "repeat") { Task { await spotify.cycleRepeat() } }
+                .font(.title3).foregroundStyle(mode == "off" ? .white : tint)
+                .contentTransition(.symbolEffect(.replace))
         }
-        .labelStyle(.iconOnly).buttonStyle(.plain)
+        .labelStyle(.iconOnly).buttonStyle(Bounce())
+        .animation(.snappy, value: playing).animation(.snappy, value: shuffle).animation(.snappy, value: mode)
+        .sensoryFeedback(.impact(weight: .light), trigger: playing)
     }
 
     private var bottomRow: some View {
@@ -891,7 +896,7 @@ struct NowPlaying: View {
             }
             Button("Fila", systemImage: "list.bullet") { showQueue = true }.labelStyle(.iconOnly)
         }
-        .font(.title3).buttonStyle(.plain)
+        .font(.title3).buttonStyle(Bounce())
         .task { await spotify.loadDevices() }
     }
 
@@ -961,7 +966,7 @@ struct NowPlaying: View {
             }
             Spacer()
             Button(playing ? "Pausar" : "Tocar", systemImage: playing ? "pause.fill" : "play.fill") {
-                Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
+                Task { await spotify.togglePlay() }
             }.labelStyle(.iconOnly).font(.title2).buttonStyle(.plain)
         }
         .padding(.horizontal, 24).padding(.vertical, 12)
@@ -999,7 +1004,7 @@ struct LyricsScreen: View {
                 Button("Anterior", systemImage: "backward.fill") { Task { await spotify.previous() } }
                 Spacer()
                 Button(playing ? "Pausar" : "Tocar", systemImage: playing ? "pause.fill" : "play.fill") {
-                    Task { if playing { await spotify.command("pause", method: "PUT") } else { await spotify.play() } }
+                    Task { await spotify.togglePlay() }
                 }.font(.system(size: 44))
                 Spacer()
                 Button("Próxima", systemImage: "forward.fill") { Task { await spotify.command("next") } }
@@ -1071,6 +1076,7 @@ struct QueueView: View {
 
 struct Detail: View {
     @Environment(Spotify.self) private var spotify
+    @Environment(\.openURL) private var openURL
     @AppStorage("accent") private var accent = "Rosa"
     let item: Item
     @State private var tracks: [Track]?
@@ -1103,6 +1109,9 @@ struct Detail: View {
                     ShareLink(item: URL(string: "https://open.spotify.com/" + item.id.split(separator: ":").dropFirst().joined(separator: "/"))!) {
                         Image(systemName: "square.and.arrow.up")
                     }.accessibilityLabel("Compartilhar")
+                    Button { if let url = URL(string: item.id) { openURL(url) } } label: {
+                        Image(systemName: "arrow.down.circle")
+                    }.accessibilityLabel("Baixar no Spotify")
                     Menu {
                         Picker("Classificar", selection: $sorting) { ForEach(["Original", "Título", "Artista"], id: \.self) { Text($0).tag($0) } }
                     } label: { Image(systemName: "arrow.up.arrow.down") }.accessibilityLabel("Classificar")
@@ -1801,5 +1810,16 @@ struct PressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .background(.white.opacity(configuration.isPressed ? 0.12 : 0), in: .rect(cornerRadius: 10))
             .animation(.spring(response: 0.3, dampingFraction: 0.65), value: configuration.isPressed)
+    }
+}
+
+/// O botão encolhe ao toque e volta com efeito de mola.
+struct Bounce: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(.rect)
+            .scaleEffect(configuration.isPressed ? 0.78 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(.spring(response: 0.3, dampingFraction: 0.5), value: configuration.isPressed)
     }
 }
