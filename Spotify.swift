@@ -90,6 +90,9 @@ private enum Keychain {
     var message: String?
     private var access = ""
     private var expires = Date.distantPast
+    private var renewing: Task<Void, Error>?
+    private var blockedUntil = Date.distantPast
+    private var loading = false
 
     func login(_ session: WebAuthenticationSession) async {
         let verifier = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
@@ -128,12 +131,45 @@ private enum Keychain {
 
     func logout() { Keychain.save(nil); access = ""; expires = .distantPast; loggedIn = false }
 
+    /// Um pedido de token por vez: o Spotify troca o refresh token, e dois pedidos juntos se atrapalham.
+    private func renew() async throws {
+        if let renewing { return try await renewing.value }
+        guard let refresh = Keychain.load() else { throw URLError(.userAuthenticationRequired) }
+        let task = Task { try await token(["grant_type": "refresh_token", "refresh_token": refresh]) }
+        renewing = task
+        defer { renewing = nil }
+        try await task.value
+    }
+
+    /// Faz o pedido e respeita o limite do Spotify (erro 429): espera o tempo que ele mandar e tenta de novo.
     @discardableResult
     private func call(_ path: String, method: String = "GET", body: [String: Any]? = nil, raw: Data? = nil) async throws -> Data {
-        if Date.now > expires {
-            guard let refresh = Keychain.load() else { throw URLError(.userAuthenticationRequired) }
-            try await token(["grant_type": "refresh_token", "refresh_token": refresh])
+        var attempt = 0
+        while true {
+            let wait = blockedUntil.timeIntervalSinceNow
+            if wait > 30 {
+                lastError = "429: muitos pedidos. Espere \(Int(wait / 60) + 1) min."
+                throw URLError(.badServerResponse)
+            }
+            if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
+            if Date.now > expires { try await renew() }
+            let (data, response) = try await send(path, method: method, body: body, raw: raw)
+            let code = response?.statusCode ?? 0
+            if (200..<300).contains(code) { return data }
+            attempt += 1
+            if code == 429 {
+                let pause = response?.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) } ?? 3
+                blockedUntil = .now + pause
+                if attempt < 3 { continue }
+            }
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let reason = (json?["error"] as? [String: Any])?["message"] as? String
+            lastError = "\(code): \(reason ?? String(decoding: data.prefix(160), as: UTF8.self))"
+            throw URLError(.badServerResponse)
         }
+    }
+
+    private func send(_ path: String, method: String, body: [String: Any]?, raw: Data?) async throws -> (Data, HTTPURLResponse?) {
         var r = URLRequest(url: URL(string: "https://api.spotify.com/v1/" + path)!)
         r.httpMethod = method
         r.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
@@ -146,14 +182,7 @@ private enum Keychain {
             r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await URLSession.shared.data(for: r)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let reason = (json?["error"] as? [String: Any])?["message"] as? String
-            lastError = "\(code): \(reason ?? String(decoding: data.prefix(160), as: UTF8.self))"
-            throw URLError(.badServerResponse)
-        }
-        return data
+        return (data, response as? HTTPURLResponse)
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T {
@@ -164,31 +193,37 @@ private enum Keychain {
     var nextPoll: Double {
         guard now?.is_playing == true, let item = now?.item else { return 3 }
         let left = Double(item.duration_ms - (now?.progress_ms ?? 0)) / 1000 - Date.now.timeIntervalSince(fetched)
-        return min(3, max(0.5, left + 0.3))
+        return min(3, max(1, left + 0.3))
     }
 
+    /// Um pedido de cada vez, e cada parte é independente: se uma falhar, as outras aparecem.
     func load() async {
-        do {
-            async let albumPage: Page<SavedAlbum> = get("me/albums?limit=50")
-            async let playlistPage: Page<Playlist> = get("me/playlists?limit=50")
-            async let likedPage: Page<SavedTrack> = get("me/tracks?limit=50")
-            async let profile: Me = get("me")
-            async let following: Following = get("me/following?type=artist&limit=50")
-            async let played: Page<SavedTrack> = get("me/player/recently-played?limit=30")
-            async let topPage: Page<TopArtist> = get("me/top/artists?limit=20")
-            let (a, p, t) = try await (albumPage, playlistPage, likedPage)
-            albums = a.items.map(\.album); playlists = p.items
-            if liked.count <= 50 || t.items.count < 50 { liked = t.items.map(\.track) }
-            if t.items.count == 50 { Task { await loadAllLiked() } }
-            message = nil
-            me = try? await profile
-            if let f = try? await following { followed = f.artists.items }
-            if let r = try? await played {
-                var seen = Set<String>()
-                recent = r.items.map(\.track).filter { seen.insert($0.album?.uri ?? $0.uri).inserted }
+        if loading { return }
+        loading = true
+        defer { loading = false }
+        var failure = ""
+        func fetch<T: Decodable>(_ path: String) async -> T? {
+            do { return try await get(path) }
+            catch {
+                failure = lastError.isEmpty ? error.localizedDescription : lastError
+                return nil
             }
-            if let top = try? await topPage { artists = top.items }
-        } catch { message = "Não deu para carregar sua biblioteca. Puxe para tentar de novo." }
+        }
+        lastError = ""
+        if let profile: Me = await fetch("me") { me = profile }
+        if let page: Page<Playlist> = await fetch("me/playlists?limit=50") { playlists = page.items }
+        if let page: Page<SavedAlbum> = await fetch("me/albums?limit=50") { albums = page.items.map(\.album) }
+        if let page: Page<SavedTrack> = await fetch("me/tracks?limit=50") {
+            if liked.count <= 50 || page.items.count < 50 { liked = page.items.map(\.track) }
+            if page.items.count == 50 { Task { await loadAllLiked() } }
+        }
+        if let following: Following = await fetch("me/following?type=artist&limit=50") { followed = following.artists.items }
+        if let page: Page<SavedTrack> = await fetch("me/player/recently-played?limit=30") {
+            var seen = Set<String>()
+            recent = page.items.map(\.track).filter { seen.insert($0.album?.uri ?? $0.uri).inserted }
+        }
+        if let page: Page<TopArtist> = await fetch("me/top/artists?limit=20") { artists = page.items }
+        message = failure.isEmpty ? nil : "Parte da biblioteca não carregou (\(failure.prefix(90))). Puxe para tentar de novo."
     }
 
     /// A API entrega no máximo 50 por vez, então busca página por página até acabar.
@@ -207,6 +242,7 @@ private enum Keychain {
                 if page.items.count < 50 { break }
                 offset += 50
                 failures = 0
+                try? await Task.sleep(for: .milliseconds(400))
             } catch {
                 failures += 1
                 if failures > 3 || !loggedIn {
