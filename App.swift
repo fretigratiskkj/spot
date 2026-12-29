@@ -19,6 +19,11 @@ struct Root: View {
     @AppStorage("coverHue") private var hue = 0.0
     @AppStorage("coverSat") private var sat = 0.0
 
+    private var tintColor: Color {
+        if coverColors { return coverColor(hue, sat, 1) }
+        return accentColors[accent] ?? Color.pink
+    }
+
     var body: some View {
         if spotify.loggedIn {
             TabView {
@@ -29,7 +34,7 @@ struct Root: View {
             }
             .sensoryFeedback(.selection, trigger: spotify.now?.item?.uri)
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
-            .tint(coverColors ? coverColor(hue, sat, 1) : accentColors[accent] ?? .pink)
+            .tint(tintColor)
             .task(id: spotify.now?.item?.album?.images?.first?.url) {
                 guard let art = spotify.now?.item?.album?.images?.first?.url,
                       let color = await averageColor(art), !Task.isCancelled else { return }

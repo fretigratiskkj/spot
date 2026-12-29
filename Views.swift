@@ -1373,7 +1373,7 @@ struct LyricsView: View {
             if !lines.isEmpty {
                 HStack(spacing: 16) {
                     Button("Atrasar", systemImage: "minus.circle") { nudge -= 0.3; keep() }.labelStyle(.iconOnly)
-                    Text((lines.contains { !$0.words.isEmpty } ? "Por palavra • " : "Estimada • ") + String(format: "Sincronia %+.1f s", nudge)).font(.caption).monospacedDigit()
+                    Text(syncLabel).font(.caption).monospacedDigit()
                     Button("Adiantar", systemImage: "plus.circle") { nudge += 0.3; keep() }.labelStyle(.iconOnly)
                 }
             }
@@ -1414,6 +1414,12 @@ struct LyricsView: View {
             .onTapGesture { Task { await spotify.seek(line.time - lyricOffset - nudge) } }
             .id(index)
         }
+    }
+
+    private var syncLabel: String {
+        let kind: String = lines.contains { !$0.words.isEmpty } ? "Por palavra" : "Estimada"
+        let value: String = String(format: "%+.1f", nudge)
+        return "\(kind) • Sincronia \(value) s"
     }
 
     private func keep() {
@@ -2545,11 +2551,15 @@ struct AnalogClock: View {
 
     var body: some View {
         Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let r = min(size.width, size.height) / 2
+            let r: Double = Double(min(size.width, size.height)) / 2
+            let cx: Double = Double(size.width) / 2
+            let cy: Double = Double(size.height) / 2
             func point(_ turn: Double, _ distance: Double) -> CGPoint {
-                let angle = turn * 2 * .pi - .pi / 2
-                return CGPoint(x: center.x + cos(angle) * r * distance, y: center.y + sin(angle) * r * distance)
+                let angle: Double = turn * 2.0 * Double.pi - Double.pi / 2.0
+                let length: Double = r * distance
+                let x: Double = cx + cos(angle) * length
+                let y: Double = cy + sin(angle) * length
+                return CGPoint(x: x, y: y)
             }
             func line(_ turn: Double, _ from: Double, _ to: Double, _ width: Double, _ shade: Color) {
                 var path = Path()
@@ -2565,16 +2575,22 @@ struct AnalogClock: View {
                              at: point(Double(hour) / 12, 0.74))
             }
             let time = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
-            let second = Double(time.second ?? 0), minute = Double(time.minute ?? 0) + second / 60
-            let hour = Double((time.hour ?? 0) % 12) + minute / 60
-            for (turn, length) in [(hour / 12, 0.55), (minute / 60, 0.94)] {
-                line(turn, 0, 0.16, 0.03, color)
-                line(turn, 0.16, length, 0.065, color)
-            }
+            let second: Double = Double(time.second ?? 0)
+            let minute: Double = Double(time.minute ?? 0) + second / 60.0
+            let hour: Double = Double((time.hour ?? 0) % 12) + minute / 60.0
+            line(hour / 12.0, 0, 0.16, 0.03, color)
+            line(hour / 12.0, 0.16, 0.55, 0.065, color)
+            line(minute / 60.0, 0, 0.16, 0.03, color)
+            line(minute / 60.0, 0.16, 0.94, 0.065, color)
             line(second / 60 + 0.5, 0, 0.16, 0.012, color)
             line(second / 60, 0, 0.96, 0.012, color)
-            context.fill(Path(ellipseIn: CGRect(x: center.x - r * 0.055, y: center.y - r * 0.055, width: r * 0.11, height: r * 0.11)), with: .color(color))
-            context.fill(Path(ellipseIn: CGRect(x: center.x - r * 0.018, y: center.y - r * 0.018, width: r * 0.036, height: r * 0.036)), with: .color(.black))
+            func dot(_ radius: Double, _ shade: Color) {
+                let side: Double = r * radius
+                let box = CGRect(x: cx - side, y: cy - side, width: side * 2, height: side * 2)
+                context.fill(Path(ellipseIn: box), with: .color(shade))
+            }
+            dot(0.055, color)
+            dot(0.018, .black)
         }
         .aspectRatio(1, contentMode: .fit)
     }
