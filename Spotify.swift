@@ -42,11 +42,13 @@ struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let it
 struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
 struct Entry: Decodable { let item: Track?; let track: Track? }
 private struct Queue: Decodable { let queue: [Track] }
-private struct Lyrics: Decodable { let syncedLyrics: String?; let duration: Double? }
+private struct Lyrics: Decodable { let syncedLyrics: String?; let lyricsfile: String?; let duration: Double? }
 private struct DeezerList: Decodable { let data: [DeezerID] }
 private struct DeezerID: Decodable { let id: Int }
 private struct DeezerTrack: Decodable { let bpm: Double? }
-struct Line: Identifiable { let id: Int; let time: Double; let text: String }
+/// Trecho cantado: quantas letras vêm antes, quantas tem e quando começa e termina.
+struct Word { let offset: Int; let count: Int; let start: Double; let end: Double? }
+struct Line: Identifiable { let id: Int; let time: Double; let text: String; var words: [Word] = [] }
 struct Devices: Decodable { let devices: [Device] }
 private struct Token: Decodable { let scope: String?; let access_token: String; let expires_in: Double; let refresh_token: String? }
 
@@ -405,27 +407,119 @@ private enum Keychain {
         var c = URLComponents(string: "https://lrclib.net/api/get")!
         c.queryItems = base + [.init(name: "album_name", value: track.album?.name ?? ""),
                                .init(name: "duration", value: String(Int(seconds)))]
-        var found: String?
+        var exactRecord: Lyrics?
         if let (data, _) = try? await URLSession.shared.data(from: c.url!) {
-            found = (try? JSONDecoder().decode(Lyrics.self, from: data))?.syncedLyrics
+            exactRecord = try? JSONDecoder().decode(Lyrics.self, from: data)
         }
-        // Sem a versão exata: escolhe a letra cuja duração mais se parece com a da faixa.
-        if found == nil {
-            var search = URLComponents(string: "https://lrclib.net/api/search")!
-            search.queryItems = base
-            if let (data, _) = try? await URLSession.shared.data(from: search.url!),
-               let list = try? JSONDecoder().decode([Lyrics].self, from: data) {
-                let gap: (Lyrics) -> Double = { abs(($0.duration ?? 0) - seconds) }
-                let best = list.filter { $0.syncedLyrics != nil }.min { gap($0) < gap($1) }
-                if let best, gap(best) <= 10 { found = best.syncedLyrics }
+        var best = exactRecord.map { parse($0) } ?? []
+        if best.contains(where: { !$0.words.isEmpty }) { return best }
+        // Procura outro registro da mesma gravação que tenha o tempo de cada palavra.
+        var search = URLComponents(string: "https://lrclib.net/api/search")!
+        search.queryItems = base
+        if let (data, _) = try? await URLSession.shared.data(from: search.url!),
+           let list = try? JSONDecoder().decode([Lyrics].self, from: data) {
+            let gap: (Lyrics) -> Double = { abs(($0.duration ?? 0) - seconds) }
+            let close = list.sorted { gap($0) < gap($1) }
+            for record in close where gap(record) <= 2 {
+                let lines = parse(record)
+                if lines.contains(where: { !$0.words.isEmpty }) { return lines }
             }
+            if best.isEmpty, let record = close.first(where: { gap($0) <= 10 && !parse($0).isEmpty }) { best = parse(record) }
         }
-        guard let text = found else { return [] }
-        return text.split(separator: "\n").enumerated().compactMap { index, row in
+        return best
+    }
+
+    private func parse(_ record: Lyrics) -> [Line] {
+        if let file = record.lyricsfile {
+            let lines = parseFile(file)
+            if !lines.isEmpty { return lines }
+        }
+        return parseLRC(record.syncedLyrics ?? "")
+    }
+
+    private func seconds(_ clock: Substring) -> Double? {
+        let part = clock.split(separator: ":")
+        guard part.count == 2, let m = Double(part[0]), let s = Double(part[1]) else { return nil }
+        return m * 60 + s
+    }
+
+    /// LRC comum e a variante com <mm:ss.xx> antes de cada palavra.
+    private func parseLRC(_ text: String) -> [Line] {
+        var lines: [Line] = []
+        for row in text.split(separator: "\n") {
             let half = row.dropFirst().split(separator: "]", maxSplits: 1, omittingEmptySubsequences: false)
-            let clock = half.first?.split(separator: ":") ?? []
-            guard half.count == 2, clock.count == 2, let m = Double(clock[0]), let s = Double(clock[1]) else { return nil }
-            return Line(id: index, time: m * 60 + s, text: half[1].trimmingCharacters(in: .whitespaces))
+            guard half.count == 2, let time = seconds(half[0]) else { continue }
+            var plain = ""
+            var words: [Word] = []
+            for (n, piece) in half[1].split(separator: "<", omittingEmptySubsequences: false).enumerated() {
+                let tag = piece.split(separator: ">", maxSplits: 1, omittingEmptySubsequences: false)
+                if n > 0, tag.count == 2, let start = seconds(tag[0]) {
+                    if let last = words.last, last.end == nil {
+                        words[words.count - 1] = Word(offset: last.offset, count: last.count, start: last.start, end: start)
+                    }
+                    if !tag[1].trimmingCharacters(in: .whitespaces).isEmpty {
+                        words.append(Word(offset: plain.count, count: tag[1].count, start: start, end: nil))
+                    }
+                    plain += tag[1]
+                } else {
+                    plain += (n > 0 ? "<" : "") + piece
+                }
+            }
+            if words.isEmpty { plain = plain.trimmingCharacters(in: .whitespaces) }
+            lines.append(Line(id: lines.count, time: time, text: plain, words: words))
+        }
+        return lines
+    }
+
+    /// Formato "lyricsfile" do LRCLIB: linhas com uma lista de palavras, tempos em milissegundos.
+    private func parseFile(_ file: String) -> [Line] {
+        struct Entry { var text = ""; var start: Double?; var end: Double? }
+        var entries: [(line: Entry, words: [Entry])] = []
+        var margin: Int?
+        var inside = false
+        for raw in file.split(separator: "\n") {
+            if !inside { inside = raw.trimmingCharacters(in: .whitespaces) == "lines:"; continue }
+            var body = raw.drop { $0 == " " }
+            let indent = raw.count - body.count
+            let item = body.hasPrefix("- ")
+            if indent == 0 && !item { break }
+            if margin == nil { margin = indent }
+            let isWord = indent > margin! + (item ? 0 : 2)
+            if item {
+                body = body.dropFirst(2)
+                if !isWord { entries.append((Entry(), [])) } else if !entries.isEmpty { entries[entries.count - 1].words.append(Entry()) }
+            }
+            let pair = body.split(separator: ":", maxSplits: 1)
+            guard pair.count == 2, !entries.isEmpty else { continue }
+            var value = pair[1].trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("'"), value.count >= 2 {
+                value = String(value.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
+            } else if value.hasPrefix("\""), let text = try? JSONDecoder().decode(String.self, from: Data(value.utf8)) {
+                value = text
+            }
+            let n = entries.count - 1
+            let w = entries[n].words.count - 1
+            var entry = isWord && w >= 0 ? entries[n].words[w] : entries[n].line
+            switch pair[0] {
+            case "text": entry.text = value
+            case "start_ms": entry.start = Double(value).map { $0 / 1000 }
+            case "end_ms": entry.end = Double(value).map { $0 / 1000 }
+            default: break
+            }
+            if isWord && w >= 0 { entries[n].words[w] = entry } else { entries[n].line = entry }
+        }
+        return entries.enumerated().compactMap { index, pair in
+            guard let time = pair.line.start else { return nil }
+            let text = pair.line.text.trimmingCharacters(in: .whitespaces)
+            var words: [Word] = []
+            var from = text.startIndex
+            for word in pair.words {
+                let piece = word.text.trimmingCharacters(in: .whitespaces)
+                guard let start = word.start, !piece.isEmpty, let range = text.range(of: piece, range: from..<text.endIndex) else { continue }
+                words.append(Word(offset: text.distance(from: text.startIndex, to: range.lowerBound), count: piece.count, start: start, end: word.end))
+                from = range.upperBound
+            }
+            return Line(id: index, time: time, text: text, words: words)
         }
     }
 

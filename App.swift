@@ -2,6 +2,7 @@ import SwiftUI
 import AuthenticationServices
 
 @main struct SpotApp: App {
+    @UIApplicationDelegateAdaptor(Orientation.self) private var orientation
     @State private var spotify = Spotify()
     var body: some Scene {
         WindowGroup { Root().environment(spotify).preferredColorScheme(.dark) }
@@ -53,5 +54,25 @@ struct Root: View {
                 if let m = spotify.message { Text(m).multilineTextAlignment(.center) }
             }.padding()
         }
+    }
+}
+
+/// O app fica em pé, a não ser enquanto uma tela deitada está aberta.
+final class Orientation: NSObject, UIApplicationDelegate {
+    static var mask: UIInterfaceOrientationMask = .portrait
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Orientation.mask
+    }
+
+    @MainActor static func turn(_ new: UIInterfaceOrientationMask) {
+        mask = new
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        var controller = scene.keyWindow?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: new)) { _ in }
     }
 }

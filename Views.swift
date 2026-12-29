@@ -1373,7 +1373,7 @@ struct LyricsView: View {
             if !lines.isEmpty {
                 HStack(spacing: 16) {
                     Button("Atrasar", systemImage: "minus.circle") { nudge -= 0.3; keep() }.labelStyle(.iconOnly)
-                    Text("Sincronia \(nudge, specifier: "%+.1f") s").font(.caption).monospacedDigit()
+                    Text((lines.contains { !$0.words.isEmpty } ? "Por palavra • " : "Estimada • ") + String(format: "Sincronia %+.1f s", nudge)).font(.caption).monospacedDigit()
                     Button("Adiantar", systemImage: "plus.circle") { nudge += 0.3; keep() }.labelStyle(.iconOnly)
                 }
             }
@@ -1431,7 +1431,7 @@ struct LyricsView: View {
     /// Palavra por palavra. O tempo de cada uma é estimado pelo tamanho.
     private func sung(_ index: Int, at position: Double) -> AttributedString {
         let text = lines[index].text
-        let head = progress(index, at: position, length: Double(text.count) * 0.11 + 0.6) * Double(text.count)
+        let head = timed(index, at: position) ?? progress(index, at: position, length: Double(text.count) * 0.11 + 0.6) * Double(text.count)
         var result = AttributedString()
         var start = 0
         for word in text.split(separator: " ", omittingEmptySubsequences: false) {
@@ -1450,7 +1450,7 @@ struct LyricsView: View {
         let next = index + 1 < lines.count ? lines[index + 1].time : line.time + 5
         let text = line.text.isEmpty ? "•••" : line.text
         let length = max(0.3, min((next - line.time) * 0.92, Double(text.count) * 0.11 + 0.6))
-        let head = max(0, (position - line.time) / length) * Double(text.count + 3)
+        let head = timed(index, at: position).map { $0 + 1.5 } ?? max(0, (position - line.time) / length) * Double(text.count + 3)
         var result = AttributedString()
         for (i, character) in text.enumerated() {
             var piece = AttributedString(String(character))
@@ -1458,6 +1458,17 @@ struct LyricsView: View {
             result += piece
         }
         return result
+    }
+
+    /// Quantas letras da linha já foram cantadas, pelos tempos de cada palavra.
+    private func timed(_ index: Int, at position: Double) -> Double? {
+        let words = lines[index].words
+        if words.isEmpty { return nil }
+        guard let n = words.lastIndex(where: { $0.start <= position }) else { return 0 }
+        let word = words[n]
+        let next = n + 1 < words.count ? words[n + 1].start : word.start + 0.6
+        let end = max(word.start + 0.05, word.end ?? min(next, word.start + 1.5))
+        return Double(word.offset) + Double(word.count) * min(1, (position - word.start) / (end - word.start))
     }
 
     /// Três pontos que acendem durante os trechos instrumentais.
@@ -2327,7 +2338,7 @@ struct LandscapePlayer: View {
 
     var body: some View {
         GeometryReader { screen in
-            let width = screen.size.height, height = screen.size.width
+            let width = screen.size.width, height = screen.size.height
             HStack(spacing: 32) {
                 if showLyrics {
                     VStack(spacing: 8) {
@@ -2352,10 +2363,7 @@ struct LandscapePlayer: View {
                     .labelStyle(.iconOnly).font(.title3).padding(16)
             }
             .frame(width: width, height: height)
-            .rotationEffect(.degrees(90))
-            .position(x: screen.size.width / 2, y: screen.size.height / 2)
         }
-        .padding(.vertical, 40)
         .foregroundStyle(.white)
         .buttonStyle(Bounce())
         .background {
@@ -2373,9 +2381,10 @@ struct LandscapePlayer: View {
         .animation(.spring(response: 0.6, dampingFraction: 0.82), value: showLyrics)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            Orientation.turn(.landscapeRight)
             withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) { appeared = true }
         }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake; Orientation.turn(.portrait) }
     }
 
     private var art: some View {
@@ -2446,21 +2455,18 @@ struct Sideways<Content: View>: View {
         GeometryReader { screen in
             content
                 .padding(.horizontal, 64).padding(.vertical, 20)
-                .frame(width: screen.size.height, height: screen.size.width)
+                .frame(width: screen.size.width, height: screen.size.height)
                 .overlay(alignment: .topLeading) {
                     Button("Fechar", systemImage: "xmark") { dismiss() }
                         .labelStyle(.iconOnly).font(.title2).padding(20)
                 }
-                .rotationEffect(.degrees(90))
-                .position(x: screen.size.width / 2, y: screen.size.height / 2)
         }
-        .padding(.vertical, 40)
         .background { Color.black.ignoresSafeArea() }
         .foregroundStyle(.white)
         .buttonStyle(Bounce())
         .statusBarHidden()
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true; Orientation.turn(.landscapeRight) }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake; Orientation.turn(.portrait) }
     }
 }
 
@@ -2468,6 +2474,7 @@ struct ClockMode: View {
     @Environment(Spotify.self) private var spotify
     @AppStorage("lyricOffset") private var offset = 0.0
     @State private var lines: [Line] = []
+    @AppStorage("redClock") private var red = true
 
     var body: some View {
         let track = spotify.now?.item
@@ -2475,18 +2482,19 @@ struct ClockMode: View {
             let elapsed = spotify.now?.is_playing == true ? max(0, time.date.timeIntervalSince(spotify.fetched)) : 0
             let position = Double(spotify.now?.progress_ms ?? 0) / 1000 + elapsed + offset
             let line = lines.last { $0.time <= position }?.text ?? ""
-            HStack(spacing: 32) {
-                Cover(url: track?.album?.images?.first?.url, radius: 16).aspectRatio(1, contentMode: .fit)
-                    .id(track?.uri).transition(.push(from: .trailing))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(time.date, format: .dateTime.hour().minute())
-                        .font(.system(size: 88, weight: .thin)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+            HStack(spacing: 40) {
+                AnalogClock(date: time.date, color: red ? Color(red: 0.93, green: 0.2, blue: 0.14) : .white)
+                    .frame(maxWidth: .infinity)
+                    .onTapGesture { red.toggle() }
+                VStack(spacing: 8) {
+                    Cover(url: track?.album?.images?.first?.url, radius: 24).aspectRatio(1, contentMode: .fit)
+                        .id(track?.uri).transition(.push(from: .trailing))
                     Text(track?.name ?? "Nada tocando").font(.headline).lineLimit(1)
-                    Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").opacity(0.6).lineLimit(1)
-                    Text(line).font(.title3.bold()).lineLimit(3).frame(height: 80, alignment: .top)
+                    Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").font(.subheadline).opacity(0.6).lineLimit(1)
+                    Text(line).font(.body.bold()).multilineTextAlignment(.center).lineLimit(2).frame(height: 48, alignment: .top)
                         .id(line).transition(.push(from: .bottom))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
             .animation(.smooth, value: line)
             .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
@@ -2527,5 +2535,47 @@ struct CarMode: View {
         }
         .accessibilityLabel(label)
         .sensoryFeedback(.impact, trigger: spotify.now?.is_playing)
+    }
+}
+
+/// Mostrador de ponteiros no estilo do modo Em Repouso do iPhone.
+struct AnalogClock: View {
+    let date: Date
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let r = min(size.width, size.height) / 2
+            func point(_ turn: Double, _ distance: Double) -> CGPoint {
+                let angle = turn * 2 * .pi - .pi / 2
+                return CGPoint(x: center.x + cos(angle) * r * distance, y: center.y + sin(angle) * r * distance)
+            }
+            func line(_ turn: Double, _ from: Double, _ to: Double, _ width: Double, _ shade: Color) {
+                var path = Path()
+                path.move(to: point(turn, from))
+                path.addLine(to: point(turn, to))
+                context.stroke(path, with: .color(shade), style: StrokeStyle(lineWidth: r * width, lineCap: .round))
+            }
+            for i in 0..<60 {
+                line(Double(i) / 60, 0.92, 0.99, 0.022, i % 5 == 0 ? color : color.opacity(0.65))
+            }
+            for hour in 1...12 {
+                context.draw(Text("\(hour)").font(.system(size: r * 0.2, weight: .semibold, design: .rounded)).foregroundStyle(color),
+                             at: point(Double(hour) / 12, 0.74))
+            }
+            let time = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+            let second = Double(time.second ?? 0), minute = Double(time.minute ?? 0) + second / 60
+            let hour = Double((time.hour ?? 0) % 12) + minute / 60
+            for (turn, length) in [(hour / 12, 0.55), (minute / 60, 0.94)] {
+                line(turn, 0, 0.16, 0.03, color)
+                line(turn, 0.16, length, 0.065, color)
+            }
+            line(second / 60 + 0.5, 0, 0.16, 0.012, color)
+            line(second / 60, 0, 0.96, 0.012, color)
+            context.fill(Path(ellipseIn: CGRect(x: center.x - r * 0.055, y: center.y - r * 0.055, width: r * 0.11, height: r * 0.11)), with: .color(color))
+            context.fill(Path(ellipseIn: CGRect(x: center.x - r * 0.018, y: center.y - r * 0.018, width: r * 0.036, height: r * 0.036)), with: .color(.black))
+        }
+        .aspectRatio(1, contentMode: .fit)
     }
 }
