@@ -14,6 +14,9 @@ struct Root: View {
     @State private var showPlayer = false
     @AppStorage("accent") private var accent = "Rosa"
     @AppStorage("awake") private var awake = false
+    @AppStorage("coverColors") private var coverColors = false
+    @AppStorage("coverHue") private var hue = 0.0
+    @AppStorage("coverSat") private var sat = 0.0
 
     var body: some View {
         if spotify.loggedIn {
@@ -25,7 +28,14 @@ struct Root: View {
             }
             .sensoryFeedback(.selection, trigger: spotify.now?.item?.uri)
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
-            .tint(accentColors[accent] ?? .pink)
+            .tint(coverColors ? coverColor(hue, sat, 1) : accentColors[accent] ?? .pink)
+            .task(id: spotify.now?.item?.album?.images?.first?.url) {
+                guard let art = spotify.now?.item?.album?.images?.first?.url,
+                      let color = await averageColor(art), !Task.isCancelled else { return }
+                var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
+                color.getHue(&h, saturation: &s, brightness: &b, alpha: &alpha)
+                withAnimation(.smooth(duration: 0.8)) { hue = h; sat = s }
+            }
             .onChange(of: awake, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
             .sheet(isPresented: $showPlayer) { NowPlaying() }
             .task {

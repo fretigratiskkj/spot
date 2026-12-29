@@ -28,6 +28,9 @@ struct Backdrop: View {
         default: return Color(red: 0.21, green: 0.2, blue: 0.25)
         }
     }
+    @AppStorage("coverColors") private var coverColors = false
+    @AppStorage("coverHue") private var hue = 0.0
+    @AppStorage("coverSat") private var sat = 0.0
     var body: some View {
         ZStack {
             base
@@ -38,7 +41,11 @@ struct Backdrop: View {
                 AsyncImage(url: spotify.now?.item?.album?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
                     .blur(radius: blur).opacity(strength)
             }
+            if coverColors {
+                LinearGradient(colors: [coverColor(hue, sat, 0.45).opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+            }
         }.ignoresSafeArea()
+        .animation(.smooth(duration: 0.8), value: hue)
     }
 }
 
@@ -198,6 +205,7 @@ struct Profile: View {
         }
     }
 
+    @AppStorage("coverColors") private var coverColors = false
     var body: some View {
         Form {
             switch page {
@@ -233,6 +241,7 @@ struct Profile: View {
             link("Áudio", "hifispeaker")
             link("Tela e armazenamento", "iphone")
         }
+        ModesSection()
         Section { Button("Sair", role: .destructive) { spotify.logout() } }
     }
 
@@ -245,6 +254,9 @@ struct Profile: View {
     }
 
     @ViewBuilder private var themes: some View {
+        Section {
+            Toggle("Cores pela capa", isOn: $coverColors)
+        } footer: { Text("Botões, barra e fundo mudam de cor conforme a música.") }
         Section("Tema") {
             Picker("Tema", selection: Binding(get: { theme }, set: apply)) {
                 Text("Spotify").tag("spotify")
@@ -782,6 +794,9 @@ struct NowPlaying: View {
     @State private var forward = 0
 
     @AppStorage("accent") private var accent = "Rosa"
+    @AppStorage("coverColors") private var coverColors = false
+    @AppStorage("coverHue") private var hue = 0.0
+    @AppStorage("coverSat") private var sat = 0.0
     private var tint: Color { accentColors[accent] ?? .pink }
     private var track: Track? { spotify.now?.item }
     private var art: URL? { track?.album?.images?.first?.url }
@@ -792,15 +807,18 @@ struct NowPlaying: View {
             VStack(spacing: 20) {
                 topBar
                 Cover(url: art, radius: 22)
-                    .id(art)
-                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    .id(track?.uri)
+                    .transition(.push(from: .trailing))
                     .scaleEffect(playing ? 1 : 0.86)
                     .animation(.spring(response: 0.5, dampingFraction: 0.7), value: playing)
-                    .animation(.smooth(duration: 0.45), value: art)
+                    .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
                     .onTapGesture { zoom = true }
                     .shadow(radius: 24, y: 12)
                     .padding(.vertical, 12)
                 titleRow
+                    .id(track?.uri)
+                    .transition(.push(from: .trailing))
+                    .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
                 currentLine
                 SeekBar()
                 controls
@@ -822,7 +840,7 @@ struct NowPlaying: View {
                 LinearGradient(colors: [tone.opacity(0.45), .clear], startPoint: .top, endPoint: .center)
             }.ignoresSafeArea()
         }
-        .foregroundStyle(.white).tint(.white)
+        .foregroundStyle(.white).tint(coverColors ? coverColor(hue, sat, 1) : .white)
         .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
         .sheet(isPresented: $fullLyrics) { LyricsScreen(saved: $saved) }
         .sheet(isPresented: $showQueue) { QueueView() }
@@ -1343,6 +1361,7 @@ struct LyricsView: View {
                             }
                         }
                         .padding(.vertical, left ? 140 : 160)
+                        .padding(.horizontal, 16)
                         .frame(maxWidth: .infinity, alignment: left ? .leading : .center)
                     }
                     .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
@@ -1744,7 +1763,7 @@ struct SeekBar: View {
                     GeometryReader { box in
                         Capsule().fill(.white.opacity(0.25))
                             .overlay(alignment: .leading) {
-                                Rectangle().fill(.white.opacity(0.85)).frame(width: box.size.width * position / total)
+                                Rectangle().fill(.tint).frame(width: box.size.width * position / total)
                             }
                             .clipShape(.capsule)
                             .frame(height: dragged == nil ? 7 : 12)
@@ -2301,6 +2320,9 @@ struct LandscapePlayer: View {
     @AppStorage("awake") private var awake = false
     @State private var showLyrics = true
     @State private var appeared = false
+    @AppStorage("coverColors") private var coverColors = false
+    @AppStorage("coverHue") private var hue = 0.0
+    @AppStorage("coverSat") private var sat = 0.0
     @Namespace private var space
 
     var body: some View {
@@ -2312,13 +2334,16 @@ struct LandscapePlayer: View {
                         art.frame(maxHeight: height * 0.42).matchedGeometryEffect(id: "art", in: space)
                         controls.matchedGeometryEffect(id: "controls", in: space, properties: .position)
                     }.frame(width: width * 0.36)
-                    LyricsView().transition(.move(edge: .trailing).combined(with: .opacity))
+                    LyricsView()
+                        .id(spotify.now?.item?.uri)
+                        .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top)).combined(with: .opacity))
                 } else {
                     art.frame(maxWidth: width * 0.45).matchedGeometryEffect(id: "art", in: space)
                     controls.matchedGeometryEffect(id: "controls", in: space, properties: .position)
                         .transition(.opacity)
                 }
             }
+            .animation(.spring(response: 0.6, dampingFraction: 0.85), value: spotify.now?.item?.uri)
             .padding(.leading, 64).padding(.trailing, 24).padding(.vertical, 12)
             .scaleEffect(appeared ? 1 : 0.92)
             .opacity(appeared ? 1 : 0)
@@ -2338,8 +2363,12 @@ struct LandscapePlayer: View {
                 Color.black
                 AsyncImage(url: spotify.now?.item?.album?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
                     .blur(radius: 80).opacity(0.45)
+                    .id(spotify.now?.item?.uri).transition(.opacity)
+                if coverColors { LinearGradient(colors: [coverColor(hue, sat, 0.55).opacity(0.6), .clear], startPoint: .top, endPoint: .bottom) }
             }.ignoresSafeArea()
+            .animation(.smooth(duration: 0.8), value: spotify.now?.item?.uri)
         }
+        .tint(coverColors ? coverColor(hue, sat, 1) : .white)
         .statusBarHidden()
         .animation(.spring(response: 0.6, dampingFraction: 0.82), value: showLyrics)
         .onAppear {
@@ -2353,7 +2382,7 @@ struct LandscapePlayer: View {
         Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 14)
             .aspectRatio(1, contentMode: .fit)
             .id(spotify.now?.item?.uri)
-            .transition(.scale(scale: 0.85).combined(with: .opacity))
+            .transition(.push(from: .trailing))
             .scaleEffect(spotify.now?.is_playing == true ? 1 : 0.9)
             .shadow(radius: 20, y: 10)
             .animation(.spring(response: 0.55, dampingFraction: 0.7), value: spotify.now?.is_playing)
@@ -2368,8 +2397,8 @@ struct LandscapePlayer: View {
                 Text(track?.name ?? "Nada tocando").font(.headline).lineLimit(1)
                 Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").font(.subheadline).opacity(0.6).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            .contentTransition(.opacity)
-            .animation(.smooth, value: track?.uri)
+            .id(track?.uri)
+            .transition(.push(from: .trailing))
             SeekBar(flat: true)
             HStack {
                 Button("Aleatório", systemImage: "shuffle") { Task { await spotify.toggleShuffle() } }
@@ -2387,5 +2416,116 @@ struct LandscapePlayer: View {
                     .opacity(showLyrics ? 1 : 0.45)
             }.labelStyle(.iconOnly).font(.title3)
         }
+    }
+}
+
+/// Cor tirada da capa. O brilho é escolhido por quem usa, para o texto continuar legível.
+func coverColor(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Color {
+    Color(hue: hue, saturation: min(saturation, brightness == 1 ? 0.45 : 0.7), brightness: brightness)
+}
+
+struct ModesSection: View {
+    @State private var clock = false
+    @State private var car = false
+    var body: some View {
+        Section("Modos") {
+            Button("Modo relógio", systemImage: "clock") { clock = true }
+                .fullScreenCover(isPresented: $clock) { Sideways { ClockMode() } }
+            Button("Modo carro", systemImage: "car") { car = true }
+                .fullScreenCover(isPresented: $car) { Sideways { CarMode() } }
+        }
+    }
+}
+
+/// Tela deitada, sempre acesa, com um botão para sair.
+struct Sideways<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("awake") private var awake = false
+    @ViewBuilder let content: Content
+    var body: some View {
+        GeometryReader { screen in
+            content
+                .padding(.horizontal, 64).padding(.vertical, 20)
+                .frame(width: screen.size.height, height: screen.size.width)
+                .overlay(alignment: .topLeading) {
+                    Button("Fechar", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly).font(.title2).padding(20)
+                }
+                .rotationEffect(.degrees(90))
+                .position(x: screen.size.width / 2, y: screen.size.height / 2)
+        }
+        .padding(.vertical, 40)
+        .background { Color.black.ignoresSafeArea() }
+        .foregroundStyle(.white)
+        .buttonStyle(Bounce())
+        .statusBarHidden()
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = awake }
+    }
+}
+
+struct ClockMode: View {
+    @Environment(Spotify.self) private var spotify
+    @AppStorage("lyricOffset") private var offset = 0.0
+    @State private var lines: [Line] = []
+
+    var body: some View {
+        let track = spotify.now?.item
+        TimelineView(.periodic(from: .now, by: 0.25)) { time in
+            let elapsed = spotify.now?.is_playing == true ? max(0, time.date.timeIntervalSince(spotify.fetched)) : 0
+            let position = Double(spotify.now?.progress_ms ?? 0) / 1000 + elapsed + offset
+            let line = lines.last { $0.time <= position }?.text ?? ""
+            HStack(spacing: 32) {
+                Cover(url: track?.album?.images?.first?.url, radius: 16).aspectRatio(1, contentMode: .fit)
+                    .id(track?.uri).transition(.push(from: .trailing))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(time.date, format: .dateTime.hour().minute())
+                        .font(.system(size: 88, weight: .thin)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+                    Text(track?.name ?? "Nada tocando").font(.headline).lineLimit(1)
+                    Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").opacity(0.6).lineLimit(1)
+                    Text(line).font(.title3.bold()).lineLimit(3).frame(height: 80, alignment: .top)
+                        .id(line).transition(.push(from: .bottom))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .animation(.smooth, value: line)
+            .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
+        }
+        .task(id: track?.uri) {
+            lines = []
+            if let track { lines = await spotify.lyrics(for: track) }
+        }
+    }
+}
+
+struct CarMode: View {
+    @Environment(Spotify.self) private var spotify
+
+    var body: some View {
+        let track = spotify.now?.item
+        let playing = spotify.now?.is_playing == true
+        VStack(spacing: 24) {
+            VStack(spacing: 4) {
+                Text(track?.name ?? "Nada tocando").font(.system(size: 34, weight: .heavy)).lineLimit(1)
+                Text(track?.artists.map(\.name).joined(separator: ", ") ?? "").font(.title2).opacity(0.6).lineLimit(1)
+            }
+            .id(track?.uri).transition(.push(from: .trailing))
+            HStack(spacing: 16) {
+                big("backward.fill", "Anterior") { await spotify.previous() }
+                big(playing ? "pause.fill" : "play.fill", playing ? "Pausar" : "Tocar") { await spotify.togglePlay() }
+                big("forward.fill", "Próxima") { await spotify.command("next") }
+            }
+        }
+        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
+    }
+
+    private func big(_ icon: String, _ label: String, action: @escaping () async -> Void) -> some View {
+        Button { Task { await action() } } label: {
+            Image(systemName: icon).font(.system(size: 64))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.white.opacity(0.14), in: .rect(cornerRadius: 28))
+        }
+        .accessibilityLabel(label)
+        .sensoryFeedback(.impact, trigger: spotify.now?.is_playing)
     }
 }
