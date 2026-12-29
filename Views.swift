@@ -550,11 +550,17 @@ let accentColors: [String: Color] = ["Rosa": .pink, "Verde": .green, "Azul": .bl
 struct Library: View {
     @Environment(Spotify.self) private var spotify
     @AppStorage("grid") private var grid = false
+    @AppStorage("mixed") private var mixed = ""
+    private func isMixed(_ id: String) -> Bool { mixed.split(separator: "\n").contains { $0 == id } }
+    private func toggleMixed(_ id: String) {
+        var list = mixed.split(separator: "\n").map(String.init)
+        if list.contains(id) { list.removeAll { $0 == id } } else { list.append(id) }
+        mixed = list.joined(separator: "\n")
+    }
     @State private var filter = ""
     @State private var order = "Recentes"
     @State private var text = ""
     @State private var creating = false
-    @State private var newName = ""
 
     private var items: [Item] {
         var all: [Item] = []
@@ -608,6 +614,11 @@ struct Library: View {
                                 NavigationLink { ArtistView(item: item) } label: { cell(item) }.buttonStyle(.plain)
                             } else {
                                 NavigationLink { Detail(item: item) } label: { cell(item) }.buttonStyle(.plain)
+                                    .contextMenu {
+                                        if item.id.contains(":playlist:") {
+                                            Button(isMixed(item.id) ? "Tirar selo de mixada" : "Marcar como mixada", systemImage: "slider.vertical.3") { toggleMixed(item.id) }
+                                        }
+                                    }
                             }
                         }
                     }
@@ -617,10 +628,8 @@ struct Library: View {
             .navigationTitle("Sua Biblioteca")
             .searchable(text: $text, prompt: "Buscar na biblioteca")
             .toolbar { Button("Criar playlist", systemImage: "plus") { creating = true } }
-            .alert("Nova playlist", isPresented: $creating) {
-                TextField("Nome", text: $newName)
-                Button("Criar") { let name = newName; newName = ""; if !name.isEmpty { Task { await spotify.createPlaylist(name) } } }
-                Button("Cancelar", role: .cancel) {}
+            .sheet(isPresented: $creating) {
+                NewPlaylist(suggestion: "Minha playlist #\(spotify.playlists.filter { spotify.owns($0.uri) }.count + 1)")
             }
             .refreshable { await spotify.load() }
         }
@@ -642,6 +651,7 @@ struct Library: View {
             }.frame(maxWidth: grid ? .infinity : 64)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item?.name ?? "Músicas curtidas").font(grid ? .footnote.bold() : .body.bold()).lineLimit(2)
+                if let item, isMixed(item.id) { MixedBadge() }
                 Text(item?.detail ?? "Playlist").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             if !grid { Spacer(minLength: 0) }
@@ -1152,6 +1162,7 @@ struct Detail: View {
     @Environment(Spotify.self) private var spotify
     @Environment(\.openURL) private var openURL
     @AppStorage("accent") private var accent = "Rosa"
+    @AppStorage("mixed") private var mixed = ""
     let item: Item
     @State private var tracks: [Track]?
     @State private var loading = true
@@ -1178,6 +1189,9 @@ struct Detail: View {
                     .onTapGesture { zoom = true }
                     .fullScreenCover(isPresented: $zoom) { CoverViewer(url: item.url) }
                 Text(title ?? item.name).font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                if mixed.split(separator: "\n").contains(where: { $0 == item.id }) {
+                    MixedBadge().frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if let m = spotify.message { Text(m).font(.footnote) }
                 HStack(spacing: 24) {
                     ShareLink(item: URL(string: "https://open.spotify.com/" + item.id.split(separator: ":").dropFirst().joined(separator: "/"))!) {
@@ -1979,5 +1993,65 @@ struct Press: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
             .animation(.spring(response: 0.35, dampingFraction: 0.6), value: configuration.isPressed)
+    }
+}
+
+struct NewPlaylist: View {
+    @Environment(Spotify.self) private var spotify
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("accent") private var accent = "Rosa"
+    let suggestion: String
+    @State private var name = ""
+    @State private var selection: TextSelection?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        VStack(spacing: 36) {
+            Text("Dê um nome à sua playlist").font(.title3.bold())
+            VStack(spacing: 8) {
+                TextField("Nome", text: $name, selection: $selection)
+                    .font(.largeTitle.bold()).multilineTextAlignment(.center)
+                    .focused($typing).submitLabel(.done).onSubmit(create)
+                Rectangle().fill(.white.opacity(0.4)).frame(height: 1)
+            }
+            Button(action: create) {
+                Text("Criar").font(.headline).foregroundStyle(.black)
+                    .padding(.horizontal, 40).padding(.vertical, 16)
+                    .background(accentColors[accent] ?? .pink, in: .capsule)
+            }.buttonStyle(Bounce())
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            Button("Fechar", systemImage: "xmark") { dismiss() }
+                .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white)
+                .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
+                .padding()
+        }
+        .background {
+            LinearGradient(colors: [Color(white: 0.35), Color(white: 0.1)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+        .task {
+            name = suggestion
+            typing = true
+            try? await Task.sleep(for: .milliseconds(400))
+            selection = TextSelection(range: name.startIndex..<name.endIndex)
+        }
+    }
+
+    private func create() {
+        let final = name.trimmingCharacters(in: .whitespaces)
+        if final.isEmpty { return }
+        dismiss()
+        Task { await spotify.createPlaylist(final) }
+    }
+}
+
+struct MixedBadge: View {
+    @AppStorage("accent") private var accent = "Rosa"
+    var body: some View {
+        Label("Mixada", systemImage: "slider.vertical.3")
+            .font(.caption.bold()).foregroundStyle(accentColors[accent] ?? .pink)
     }
 }
