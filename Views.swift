@@ -159,6 +159,7 @@ struct Home: View {
 }
 
 struct Profile: View {
+    var page: String? = nil
     @Environment(Spotify.self) private var spotify
     @AppStorage("blurArt") private var blurArt = true
     @AppStorage("corner") private var corner = 10.0
@@ -187,75 +188,130 @@ struct Profile: View {
 
     var body: some View {
         Form {
-            Section {
-                HStack(spacing: 16) {
-                    Cover(url: spotify.me?.images?.first?.url, radius: 36).frame(width: 72)
-                    Text(spotify.me?.display_name ?? "Sua conta").font(.title2.bold())
+            switch page {
+            case "Temas": themes
+            case "Aparência": appearance
+            case "Letras": lyrics
+            case "Reprodução": playback
+            case "Áudio": audio
+            case "Tela e armazenamento": storage
+            default: menu
+            }
+            if let m = spotify.message { Text(m).font(.footnote) }
+        }
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle(page ?? "Configurações")
+    }
+
+    @ViewBuilder private var menu: some View {
+        Section {
+            HStack(spacing: 16) {
+                Cover(url: spotify.me?.images?.first?.url, radius: 36).frame(width: 72)
+                Text(spotify.me?.display_name ?? "Sua conta").font(.title2.bold())
+            }
+            Button("Mudar foto e nome no Spotify") { open() }
+        }
+        Section {
+            link("Temas", "paintpalette")
+            link("Aparência", "slider.horizontal.3")
+            link("Letras", "quote.bubble")
+            link("Reprodução", "play.circle")
+            link("Áudio", "hifispeaker")
+            link("Tela e armazenamento", "iphone")
+        }
+        Section { Button("Sair", role: .destructive) { spotify.logout() } }
+    }
+
+    private func link(_ name: String, _ icon: String) -> some View {
+        NavigationLink { Profile(page: name) } label: { Label(name, systemImage: icon) }
+    }
+
+    private func open() {
+        if let url = URL(string: "spotify:") { openURL(url) }
+    }
+
+    @ViewBuilder private var themes: some View {
+        Section("Tema") {
+            Picker("Tema", selection: Binding(get: { theme }, set: apply)) {
+                Text("Spotify").tag("spotify")
+                Text("Liquid Glass").tag("glass")
+                Text("Apple Music").tag("apple")
+            }.pickerStyle(.inline).labelsHidden()
+        }
+        Section("Cores") {
+            Picker("Cor de fundo", selection: $palette) {
+                Text("Padrão").tag("Padrão")
+                ForEach(palettes.keys.sorted(), id: \.self) { Text($0).tag($0) }
+            }
+            Picker("Cor de destaque", selection: $accent) {
+                ForEach(accentColors.keys.sorted(), id: \.self) { Text($0).tag($0) }
+            }
+        }
+    }
+
+    @ViewBuilder private var appearance: some View {
+        Section("Fundo") {
+            Toggle("Capa desfocada no fundo (Liquid Glass)", isOn: $blurArt)
+            LabeledContent("Desfoque") { Slider(value: $blur, in: 10...140) }
+            LabeledContent("Intensidade") { Slider(value: $strength, in: 0.05...0.8) }
+        }
+        Section("Layout") {
+            LabeledContent("Cantos") { Slider(value: $corner, in: 0...24) }
+            Toggle("Biblioteca em grade", isOn: $grid)
+        }
+    }
+
+    @ViewBuilder private var lyrics: some View {
+        Section("Estilo") {
+            Picker("Estilo", selection: $lyricStyle) {
+                Text("Apple Music").tag("apple")
+                Text("Nova (centralizada)").tag("nova")
+                Text("Karaokê (letra por letra)").tag("karaoke")
+            }.pickerStyle(.inline).labelsHidden()
+        }
+        Section("Ajustes") {
+            LabeledContent("Tamanho") { Slider(value: $lyricSize, in: 16...34, step: 2) }
+            Stepper("Ajuste de tempo: \(lyricOffset, specifier: "%+.1f") s", value: $lyricOffset, in: -5...5, step: 0.5)
+        }
+    }
+
+    @ViewBuilder private var playback: some View {
+        Section {
+            Toggle("Aleatório", isOn: Binding(
+                get: { spotify.now?.shuffle_state ?? false },
+                set: { _ in Task { await spotify.toggleShuffle() } }))
+            Picker("Repetir", selection: Binding(
+                get: { spotify.now?.repeat_state ?? "off" },
+                set: { mode in Task { await spotify.setting("/repeat?state=\(mode)") } })) {
+                Text("Não").tag("off"); Text("Tudo").tag("context"); Text("Uma").tag("track")
+            }
+        }
+        Section("Tocar em") {
+            ForEach(spotify.devices, id: \.id) { device in
+                Button {
+                    if let id = device.id { Task { await spotify.setting("", body: ["device_ids": [id]]) } }
+                } label: {
+                    Label(device.name, systemImage: device.is_active ? "speaker.wave.2.fill" : "hifispeaker")
                 }
-                Button("Mudar foto e nome no Spotify") { if let url = URL(string: "spotify:") { openURL(url) } }
-                Button("Sair") { spotify.logout() }
             }
-            Section("Reprodução") {
-                Toggle("Aleatório", isOn: Binding(
-                    get: { spotify.now?.shuffle_state ?? false },
-                    set: { on in Task { await spotify.setting("/shuffle?state=\(on)") } }))
-                Picker("Repetir", selection: Binding(
-                    get: { spotify.now?.repeat_state ?? "off" },
-                    set: { mode in Task { await spotify.setting("/repeat?state=\(mode)") } })) {
-                    Text("Não").tag("off"); Text("Tudo").tag("context"); Text("Uma").tag("track")
-                }
-            }
-            Section("Tocar em") {
-                ForEach(spotify.devices, id: \.id) { device in
-                    Button {
-                        if let id = device.id { Task { await spotify.setting("", body: ["device_ids": [id]]) } }
-                    } label: {
-                        Label(device.name, systemImage: device.is_active ? "speaker.wave.2.fill" : "hifispeaker")
-                    }
-                }
-            }
-            Section("Temas") {
-                Picker("Tema", selection: Binding(get: { theme }, set: apply)) {
-                    Text("Spotify").tag("spotify")
-                    Text("Liquid Glass").tag("glass")
-                    Text("Apple Music").tag("apple")
-                }.pickerStyle(.segmented)
-                Picker("Cor de fundo", selection: $palette) {
-                    Text("Padrão").tag("Padrão")
-                    ForEach(palettes.keys.sorted(), id: \.self) { Text($0).tag($0) }
-                }
-            }
-            Section("Aparência") {
-                Toggle("Capa desfocada no fundo", isOn: $blurArt)
-                LabeledContent("Desfoque") { Slider(value: $blur, in: 10...140) }
-                LabeledContent("Intensidade") { Slider(value: $strength, in: 0.05...0.8) }
-                LabeledContent("Cantos") { Slider(value: $corner, in: 0...24) }
-                Picker("Cor de destaque", selection: $accent) {
-                    ForEach(accentColors.keys.sorted(), id: \.self) { Text($0).tag($0) }
-                }
-                Toggle("Biblioteca em grade", isOn: $grid)
-            }
-            Section("Letras") {
-                Picker("Estilo", selection: $lyricStyle) {
-                    Text("Apple Music").tag("apple")
-                    Text("Nova (centralizada)").tag("nova")
-                    Text("Karaokê (letra por letra)").tag("karaoke")
-                }
-                LabeledContent("Tamanho") { Slider(value: $lyricSize, in: 16...34, step: 2) }
-                Stepper("Ajuste de tempo: \(lyricOffset, specifier: "%+.1f") s", value: $lyricOffset, in: -5...5, step: 0.5)
-            }
-            Section("Tela e armazenamento") {
-                Toggle("Manter a tela ligada", isOn: $awake)
-                Button("Limpar cache de capas") { URLCache.shared.removeAllCachedResponses() }
-            }
-            Section {
-                Button("Abrir o Spotify") { if let url = URL(string: "spotify:") { openURL(url) } }
-            } header: { Text("Ajustes que ficam no Spotify") } footer: {
-                Text("Qualidade de áudio, economia de dados, downloads, equalizador, crossfade, privacidade e notificações.")
-            }
-            if let m = spotify.message { Text(m) }
         }
         .task { await spotify.loadDevices() }
+    }
+
+    @ViewBuilder private var audio: some View {
+        Section {
+            Button("Abrir o Spotify") { open() }
+        } header: { Text("Qualidade, equalizador e crossfade") } footer: {
+            Text("O som sai pelo app do Spotify, então esses ajustes são feitos lá: toque na sua foto e abra as Configurações.")
+        }
+    }
+
+    @ViewBuilder private var storage: some View {
+        Section {
+            Toggle("Manter a tela ligada", isOn: $awake)
+            Button("Limpar cache de capas") { URLCache.shared.removeAllCachedResponses() }
+        }
     }
 }
 
