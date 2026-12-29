@@ -77,7 +77,7 @@ struct Home: View {
                 VStack(alignment: .leading, spacing: 26) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
-                            ForEach(["Tudo", "Música", "Podcasts", "Retrospectiva"], id: \.self) { name in
+                            ForEach(["Tudo", "Música", "Podcasts"], id: \.self) { name in
                                 Button(name) { withAnimation(.snappy) { filter = name } }
                                     .font(.subheadline.bold())
                                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -89,7 +89,6 @@ struct Home: View {
                     if let m = spotify.message { Text(m).padding(.horizontal) }
                     switch filter {
                     case "Podcasts": HomePodcasts()
-                    case "Retrospectiva": Retrospective()
                     default:
                         quickGrid
                         if filter == "Tudo" {
@@ -383,20 +382,15 @@ struct Search: View {
 
     private var header: some View {
         HStack {
-            Text(target == nil ? "Explorar" : "Adicionar músicas").font(.largeTitle.bold())
+            Text(target == nil ? "Buscar" : "Adicionar músicas").font(.largeTitle.bold())
             Spacer()
-            if target == nil {
-                Button { profile = true } label: {
-                    Cover(url: spotify.me?.images?.first?.url, radius: 18).frame(width: 36)
-                }.buttonStyle(.plain).accessibilityLabel("Perfil")
-            }
         }
     }
 
     private var field: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Músicas, artistas ou álbuns", text: $text)
+            TextField("Artistas, músicas e mais", text: $text)
                 .focused($typing)
                 .submitLabel(.search)
                 .autocorrectionDisabled()
@@ -424,27 +418,31 @@ struct Search: View {
     }
 
     @ViewBuilder private var browse: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
             ForEach(categories, id: \.0) { name, color in
                 Button {
                     text = name
                     if target == nil { filter = "Playlists" }
-                } label: {
-                    HStack(alignment: .top, spacing: 6) {
-                        Text(name).font(.subheadline.bold()).lineLimit(2).minimumScaleFactor(0.8)
-                        Spacer(minLength: 0)
-                        Cover(url: spotify.covers[name], radius: 6).frame(width: 52)
-                            .shadow(radius: 6, y: 3).frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(12)
-                    .frame(height: 92)
-                    .background(LinearGradient(colors: [color.opacity(0.8), color.opacity(0.3)], startPoint: .top, endPoint: .bottom))
-                    .clipShape(.rect(cornerRadius: 14))
-                    .overlay { RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.1)) }
-                }.buttonStyle(.plain)
+                } label: { tile(name, color) }
+                .buttonStyle(PressStyle())
             }
         }
+    }
+
+    private func tile(_ name: String, _ color: Color) -> some View {
+        color
+            .frame(height: 108)
+            .overlay {
+                AsyncImage(url: spotify.covers[name]) {
+                    $0.resizable().scaledToFill().grayscale(1).blendMode(.multiply)
+                } placeholder: { Color.clear }
+                .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(name).font(.headline.bold()).foregroundStyle(.white)
+                    .shadow(radius: 4).padding(12)
+            }
+            .clipShape(.rect(cornerRadius: 18))
     }
 
     @ViewBuilder private var found: some View {
@@ -1783,6 +1781,7 @@ struct Podcasts: View {
 struct Episodes: View {
     @Environment(Spotify.self) private var spotify
     let show: Show
+    @AppStorage("accent") private var accent = "Rosa"
     @State private var episodes: [Episode]?
     @State private var loading = true
 
@@ -1797,7 +1796,7 @@ struct Episodes: View {
                         Cover(url: episode.images?.first?.url, radius: 8).frame(width: 56)
                         VStack(alignment: .leading, spacing: 4) {
                         Text(episode.name).lineLimit(2)
-                            .foregroundStyle(spotify.now?.item?.uri == episode.uri ? Color.green : Color.primary)
+                            .foregroundStyle(spotify.now?.item?.uri == episode.uri ? (accentColors[accent] ?? .pink) : Color.primary)
                         Text(detail(episode)).font(.footnote).foregroundStyle(.secondary)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
@@ -1904,6 +1903,7 @@ struct HomePodcasts: View {
     @State private var loading = true
 
     var body: some View {
+        VStack {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
             ForEach(shows ?? [], id: \.id) { show in
                 NavigationLink { Episodes(show: show) } label: {
@@ -1915,59 +1915,9 @@ struct HomePodcasts: View {
             }
         }
         .padding(.horizontal)
-        .task { shows = await spotify.shows(); loading = false }
         if loading { ProgressView().frame(maxWidth: .infinity) }
         else if shows?.isEmpty != false { Text("Nenhum podcast para mostrar.").padding(.horizontal) }
-    }
-}
-
-/// Retrospectiva feita pelo Spot com os mais ouvidos de cerca de um ano.
-struct Retrospective: View {
-    @Environment(Spotify.self) private var spotify
-    @State private var tracks: [Track] = []
-    @State private var artists: [TopArtist] = []
-    @State private var loading = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Sua retrospectiva").font(.title.bold())
-            if loading { ProgressView().frame(maxWidth: .infinity) }
-            else if tracks.isEmpty && artists.isEmpty { Text("Ainda não há dados para mostrar.") }
-            if !artists.isEmpty { Text("Artistas mais ouvidos").font(.title3.bold()) }
-            ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                row(index, artist.name, "Artista", artist.images?.first?.url, radius: 26)
-            }
-            if !tracks.isEmpty { Text("Músicas mais ouvidas").font(.title3.bold()) }
-            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
-                Button {
-                    spotify.preview(track)
-                    Task { await spotify.play(tracks: tracks[index...].map(\.uri)) }
-                } label: {
-                    row(index, track.name, track.artists.first?.name ?? "", track.album?.images?.first?.url, radius: 8)
-                }.buttonStyle(PressStyle())
-            }
         }
-        .padding(.horizontal)
-        .task { await load() }
-    }
-
-    private func load() async {
-        let songs: Page<Track>? = try? await spotify.get("me/top/tracks?limit=20&time_range=long_term")
-        let people: Page<TopArtist>? = try? await spotify.get("me/top/artists?limit=5&time_range=long_term")
-        tracks = songs?.items ?? []
-        artists = people?.items ?? []
-        loading = false
-    }
-
-    private func row(_ index: Int, _ name: String, _ detail: String, _ url: URL?, radius: CGFloat) -> some View {
-        HStack(spacing: 12) {
-            Text("\(index + 1)").font(.title3.bold()).frame(width: 30)
-            Cover(url: url, radius: radius).frame(width: 52)
-            VStack(alignment: .leading) {
-                Text(name).bold().lineLimit(1)
-                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
+        .task { shows = await spotify.shows(); loading = false }
     }
 }

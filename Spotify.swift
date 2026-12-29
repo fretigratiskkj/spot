@@ -208,16 +208,19 @@ private enum Keychain {
     func refresh() async {
         if Date.now < hold { return }
         let sent = Date.now
+        lastError = ""
         do {
             let data = try await call("me/player?additional_types=episode")
-            fetched = sent + Date.now.timeIntervalSince(sent) / 2
             if Date.now < hold { return }
+            fetched = sent + Date.now.timeIntervalSince(sent) / 2
             now = data.isEmpty ? nil : try JSONDecoder().decode(Playback.self, from: data)
             if message?.hasPrefix("Player:") == true { message = nil }
         } catch let error as DecodingError {
             message = "Player: resposta não reconhecida. \(String(describing: error).prefix(160))"
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
-            message = "Player: sem resposta. \(lastError)"
+            message = "Player: sem resposta. \(lastError.isEmpty ? error.localizedDescription : lastError)"
         }
     }
 
@@ -481,7 +484,7 @@ private enum Keychain {
             try? await Task.sleep(for: .milliseconds(500))
             await refresh()
         } catch {
-            if retry, ["404", "500", "502", "503"].contains(where: lastError.hasPrefix) {
+            if retry, method == "PUT", ["404", "500", "502", "503"].contains(where: lastError.hasPrefix) {
                 try? await Task.sleep(for: .seconds(1))
                 await command(name, method: method, body: body, retry: false)
                 return

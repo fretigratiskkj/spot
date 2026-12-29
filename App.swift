@@ -19,13 +19,12 @@ struct Root: View {
         if spotify.loggedIn {
             TabView {
                 Tab("Início", systemImage: "house.fill") { Home() }
-                Tab("Buscar", systemImage: "magnifyingglass") { Search() }
                 Tab("Podcasts", systemImage: "mic.fill") { Podcasts() }
-                Tab("Sua Biblioteca", systemImage: "books.vertical.fill") { Library() }
+                Tab("Biblioteca", systemImage: "music.note.square.stack.fill") { Library() }
+                Tab("Buscar", systemImage: "magnifyingglass") { Search() }
             }
             .sensoryFeedback(.selection, trigger: spotify.now?.item?.uri)
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }
-            .tabBarMinimizeBehavior(.onScrollDown)
             .tint(accentColors[accent] ?? .pink)
             .onChange(of: awake, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
             .sheet(isPresented: $showPlayer) { NowPlaying() }
