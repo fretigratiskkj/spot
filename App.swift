@@ -28,6 +28,12 @@ struct Root: View {
             .tint(accentColors[accent] ?? .pink)
             .onChange(of: awake, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
             .sheet(isPresented: $showPlayer) { NowPlaying() }
+            .onOpenURL { url in
+                guard url.host == "play",
+                      let uri = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "uri" })?.value
+                else { return }
+                Task { await spotify.play(context: uri) }
+            }
             .task {
                 await spotify.load()
                 while !Task.isCancelled {

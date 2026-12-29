@@ -201,6 +201,7 @@ struct Profile: View {
     var body: some View {
         Form {
             switch page {
+            case "Estatísticas": Stats()
             case "Temas": themes
             case "Aparência": appearance
             case "Letras": lyrics
@@ -225,6 +226,7 @@ struct Profile: View {
             Button("Mudar foto e nome no Spotify") { open() }
         }
         Section {
+            link("Estatísticas", "chart.bar")
             link("Temas", "paintpalette")
             link("Aparência", "slider.horizontal.3")
             link("Letras", "quote.bubble")
@@ -1061,6 +1063,7 @@ struct NowPlaying: View {
 struct LyricsScreen: View {
     @Environment(Spotify.self) private var spotify
     @Binding var saved: Bool
+    @State private var card: String?
     @State private var showQueue = false
 
     var body: some View {
@@ -1080,6 +1083,11 @@ struct LyricsScreen: View {
                     let wanted = !saved
                     Task { if await spotify.setSaved(uri, wanted), spotify.now?.item?.uri == uri { saved = wanted } }
                 }.labelStyle(.iconOnly).font(.title2)
+                if let track {
+                    Button("Compartilhar trecho", systemImage: "square.and.arrow.up") { card = track.uri }
+                        .labelStyle(.iconOnly).font(.title2)
+                        .sheet(isPresented: Binding(get: { card != nil }, set: { if !$0 { card = nil } })) { LyricCard(track: track) }
+                }
             }
             LyricsView()
             SeekBar(flat: true)
@@ -1203,6 +1211,9 @@ struct Detail: View {
                     Menu {
                         Picker("Classificar", selection: $sorting) { ForEach(["Original", "Título", "Artista"], id: \.self) { Text($0).tag($0) } }
                     } label: { Image(systemName: "arrow.up.arrow.down") }.accessibilityLabel("Classificar")
+                    Button { UIPasteboard.general.string = "spotfreti://play?uri=" + item.id; spotify.message = "Link do atalho copiado." } label: {
+                        Image(systemName: "bolt")
+                    }.accessibilityLabel("Copiar link de atalho")
                     Spacer()
                     Button {
                         Task { await spotify.play(context: item.id); await spotify.setting("/shuffle?state=true") }
@@ -1446,6 +1457,9 @@ struct AddToPlaylist: ViewModifier {
     let track: Track
     func body(content: Content) -> some View {
         content.contextMenu {
+            Button("Adicionar à fila", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                Task { await spotify.command("queue?uri=\(track.uri)") }
+            }
             Menu("Adicionar à playlist", systemImage: "text.badge.plus") {
                 ForEach(spotify.playlists.filter { spotify.owns($0.uri) }, id: \.uri) { list in
                     Button(list.name) { Task { await spotify.edit(list.uri, "/items", method: "POST", body: ["uris": [track.uri]]) } }
@@ -2053,5 +2067,130 @@ struct MixedBadge: View {
     var body: some View {
         Label("Mixada", systemImage: "slider.vertical.3")
             .font(.caption.bold()).foregroundStyle(accentColors[accent] ?? .pink)
+    }
+}
+
+struct LyricCard: View {
+    @Environment(Spotify.self) private var spotify
+    let track: Track
+    @State private var lines: [Line] = []
+    @State private var chosen: Set<Int> = []
+    @State private var cover: UIImage?
+    @State private var image: UIImage?
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading { ProgressView() }
+                else if lines.isEmpty { Text("Sem letra para esta música.") }
+                ForEach(lines.filter { !$0.text.isEmpty }) { line in
+                    Button { toggle(line.id) } label: {
+                        HStack {
+                            Text(line.text)
+                            Spacer()
+                            if chosen.contains(line.id) { Image(systemName: "checkmark") }
+                        }
+                    }.foregroundStyle(.primary)
+                }
+            }
+            .navigationTitle("Até 4 versos")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let image {
+                    ShareLink(item: Image(uiImage: image), preview: SharePreview(track.name, image: Image(uiImage: image)))
+                }
+            }
+        }
+        .task {
+            lines = await spotify.lyrics(for: track)
+            loading = false
+            if let url = track.album?.images?.first?.url, let (data, _) = try? await URLSession.shared.data(from: url) {
+                cover = UIImage(data: data)
+                render()
+            }
+        }
+    }
+
+    private func toggle(_ id: Int) {
+        if chosen.contains(id) { chosen.remove(id) } else if chosen.count < 4 { chosen.insert(id) }
+        render()
+    }
+
+    private func render() {
+        if chosen.isEmpty { image = nil; return }
+        let verses = lines.filter { chosen.contains($0.id) }.map(\.text).joined(separator: "\n")
+        let card = VStack(alignment: .leading, spacing: 24) {
+            HStack(spacing: 12) {
+                if let cover { Image(uiImage: cover).resizable().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 8)) }
+                VStack(alignment: .leading) {
+                    Text(track.name).font(.headline).lineLimit(1)
+                    Text(track.artists.map(\.name).joined(separator: ", ")).font(.subheadline).opacity(0.7).lineLimit(1)
+                }
+            }
+            Text(verses).font(.title.bold())
+        }
+        .foregroundStyle(.white)
+        .padding(28)
+        .frame(width: 360, alignment: .leading)
+        .background {
+            ZStack {
+                Color.black
+                if let cover { Image(uiImage: cover).resizable().scaledToFill().blur(radius: 50).opacity(0.6) }
+            }
+        }
+        .clipped()
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = 3
+        image = renderer.uiImage
+    }
+}
+
+struct Stats: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var range = "short_term"
+    @State private var tracks: [Track] = []
+    @State private var artists: [TopArtist] = []
+    @State private var loading = true
+
+    var body: some View {
+        Section {
+            Picker("Período", selection: $range) {
+                Text("1 mês").tag("short_term")
+                Text("6 meses").tag("medium_term")
+                Text("1 ano").tag("long_term")
+            }
+            .pickerStyle(.segmented)
+            .task(id: range) { await load() }
+            if loading { ProgressView() }
+        }
+        Section("Artistas") {
+            ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
+                row(index, artist.name, artist.images?.first?.url)
+            }
+        }
+        Section("Músicas") {
+            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                row(index, track.name, track.album?.images?.first?.url)
+            }
+        }
+    }
+
+    private func load() async {
+        loading = true
+        let songs: Page<Track>? = try? await spotify.get("me/top/tracks?limit=10&time_range=\(range)")
+        let people: Page<TopArtist>? = try? await spotify.get("me/top/artists?limit=5&time_range=\(range)")
+        if Task.isCancelled { return }
+        tracks = songs?.items ?? []
+        artists = people?.items ?? []
+        loading = false
+    }
+
+    private func row(_ index: Int, _ name: String, _ url: URL?) -> some View {
+        HStack(spacing: 12) {
+            Text("\(index + 1)").bold().frame(width: 24)
+            Cover(url: url, radius: 8).frame(width: 44)
+            Text(name).lineLimit(1)
+        }
     }
 }

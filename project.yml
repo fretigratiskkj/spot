@@ -17,4 +17,6 @@ targets:
       properties:
         CFBundleDisplayName: Spot
         UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [spotfreti]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
