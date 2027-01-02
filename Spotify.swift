@@ -41,6 +41,7 @@ struct SavedTrack: Decodable { let track: Track; let added_at: String? }
 struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
 struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
 struct Entry: Decodable { let item: Track?; let track: Track? }
+private struct Seen: Decodable { struct Used: Decodable { let id: String? }; let device: Used? }
 private struct Queue: Decodable { let queue: [Track] }
 private struct Lyrics: Decodable { let syncedLyrics: String?; let lyricsfile: String?; let duration: Double? }
 private struct DeezerList: Decodable { let data: [DeezerID] }
@@ -95,7 +96,10 @@ private enum Keychain {
     private var access = ""
     private var expires = Date.distantPast
     private var renewing: Task<Void, Error>?
-    private var blockedUntil = Date.distantPast
+    /// Fica salvo: fechar o app não faz ele esquecer o bloqueio do Spotify.
+    private var blockedUntil = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "blockedUntil")) {
+        didSet { UserDefaults.standard.set(blockedUntil.timeIntervalSince1970, forKey: "blockedUntil") }
+    }
     private var loading = false
 
     func login(_ session: WebAuthenticationSession) async {
@@ -269,7 +273,18 @@ private enum Keychain {
             let data = try await call("me/player?additional_types=episode")
             if Date.now < hold { return }
             fetched = sent + Date.now.timeIntervalSince(sent) / 2
-            now = data.isEmpty ? nil : try JSONDecoder().decode(Playback.self, from: data)
+            if data.isEmpty {
+                // O iPhone suspende o Spotify depois de pausar: mantém a música na tela, pausada.
+                if let old = now {
+                    now = Playback(is_playing: false, progress_ms: old.progress_ms, item: old.item,
+                                   shuffle_state: old.shuffle_state, repeat_state: old.repeat_state)
+                }
+            } else {
+                now = try JSONDecoder().decode(Playback.self, from: data)
+                if let id = (try? JSONDecoder().decode(Seen.self, from: data))?.device?.id {
+                    UserDefaults.standard.set(id, forKey: "lastDevice")
+                }
+            }
             if message?.hasPrefix("Player:") == true { message = nil }
         } catch let error as DecodingError {
             message = "Player: resposta não reconhecida. \(String(describing: error).prefix(160))"
@@ -650,7 +665,11 @@ private enum Keychain {
         }
         do {
             let d: Devices = try await get("me/player/devices")
-            guard let id = (d.devices.first { $0.is_active } ?? d.devices.first { $0.type == "Smartphone" } ?? d.devices.first)?.id else {
+            // Ordem: o aparelho ativo, o último usado, um celular, qualquer um. Sem lista, tenta o último mesmo assim.
+            let last = UserDefaults.standard.string(forKey: "lastDevice")
+            let choice = d.devices.first { $0.is_active } ?? d.devices.first { $0.id == last }
+                ?? d.devices.first { $0.type == "Smartphone" } ?? d.devices.first
+            guard let id = choice?.id ?? last else {
                 message = "Abra o Spotify uma vez, volte aqui e toque de novo."
                 await UIApplication.shared.open(URL(string: "spotify:")!)
                 return
@@ -666,6 +685,11 @@ private enum Keychain {
                 return
             }
             hold = .distantPast
+            if lastError.hasPrefix("404") {
+                message = "Abra o Spotify uma vez, volte aqui e toque de novo."
+                await UIApplication.shared.open(URL(string: "spotify:")!)
+                return
+            }
             message = "O Spotify recusou o comando. Erro \(lastError.isEmpty ? error.localizedDescription : lastError)"
             await refresh()
         }

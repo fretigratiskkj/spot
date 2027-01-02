@@ -2601,11 +2601,8 @@ func coverColor(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Co
 struct ModesSection: View {
     @State private var clock = false
     @State private var car = false
-    @State private var wall = false
     var body: some View {
         Section("Modos") {
-            Button("Parede de capas", systemImage: "square.grid.3x3.fill") { wall = true }
-                .fullScreenCover(isPresented: $wall) { Sideways { CoverWall() } }
             Button("Modo relógio", systemImage: "clock") { clock = true }
                 .fullScreenCover(isPresented: $clock) { Sideways { ClockMode() } }
             Button("Modo carro", systemImage: "car") { car = true }
@@ -2953,17 +2950,17 @@ struct TimeMachine: View {
                 if let m = spotify.message { Text(m).font(.footnote) }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 18) {
                     ForEach(decades, id: \.year) { decade in
-                        Button {
-                            Task { await spotify.play(tracks: Array(decade.tracks.shuffled().prefix(100).map(\.uri))) }
+                        NavigationLink {
+                            DecadeView(year: decade.year, tracks: decade.tracks)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                DecadeCover(year: decade.year)
+                                DecadeCover(year: decade.year, tracks: decade.tracks)
                                 Text("\(decade.tracks.count) \(decade.tracks.count == 1 ? "música" : "músicas")")
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                         .buttonStyle(Press())
-                        .accessibilityLabel("Tocar anos \(decade.year)")
+                        .accessibilityLabel("Abrir anos \(decade.year)")
                     }
                 }
             }.padding()
@@ -2973,106 +2970,77 @@ struct TimeMachine: View {
     }
 }
 
-/// Capa desenhada no app, com o visual típico de cada década.
+/// Capa de um álbum da própria década: o que tem mais músicas curtidas.
 struct DecadeCover: View {
     let year: Int
+    let tracks: [Track]
 
-    private var colors: [Color] {
-        func c(_ hex: Int) -> Color {
-            Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
-        }
-        switch year {
-        case 1960: return [c(0xF2542D), c(0xF5A623), c(0x8E2C8F)]
-        case 1970: return [c(0x3B1F14), c(0xC8551B), c(0xF2B441)]
-        case 1980: return [c(0x12002F), c(0x5B0E91), c(0xFF2E97)]
-        case 1990: return [c(0x008C8C), c(0x5B2A86), c(0xFFD23F)]
-        case 2000: return [c(0x0A4DA2), c(0x53C7F0), c(0xE8F7FF)]
-        case 2010: return [c(0x1B1F3B), c(0xE8557A), c(0xF7B267)]
-        case 2020: return [c(0x0B132B), c(0x3A86FF), c(0x2EE6A6)]
-        default: return [c(0x2B2118), c(0x8A6F4D), c(0xE9D8A6)]
-        }
+    private var art: URL? {
+        let albums = Dictionary(grouping: tracks.filter { $0.album?.images?.first != nil }) { $0.album?.uri ?? $0.uri }
+        let top = albums.max { ($0.value.count, $0.key) < ($1.value.count, $1.key) }
+        return top?.value.first?.album?.images?.first?.url
     }
 
     var body: some View {
-        Canvas { context, size in
-            let w = size.width, h = size.height
-            let palette = colors
-            func circle(_ x: Double, _ y: Double, _ r: Double, _ shade: Color) {
-                context.fill(Path(ellipseIn: CGRect(x: w * x - w * r, y: h * y - w * r, width: w * r * 2, height: w * r * 2)), with: .color(shade))
+        Color.gray.opacity(0.2)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay { AsyncImage(url: art) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
+            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom) }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: -2) {
+                    Text("ANOS").font(.caption2.weight(.semibold)).tracking(2)
+                    Text(String(year)).font(.title.bold())
+                }
+                .foregroundStyle(.white).padding(12)
             }
-            context.fill(Path(CGRect(origin: .zero, size: size)),
-                         with: .linearGradient(Gradient(colors: [palette[0], palette[1]]), startPoint: .zero, endPoint: CGPoint(x: w, y: h)))
-            switch year {
-            case 1960: // anéis psicodélicos
-                for i in 0..<7 { circle(0.72, 0.3, 0.7 - Double(i) * 0.1, palette[i % 3]) }
-            case 1970: // sol com listras
-                circle(0.5, 0.42, 0.34, palette[2])
-                for i in 0..<5 {
-                    let top = h * (0.4 + Double(i) * 0.075)
-                    context.fill(Path(CGRect(x: 0, y: top, width: w, height: h * (0.01 + Double(i) * 0.006))), with: .color(palette[0]))
+            .clipShape(.rect(cornerRadius: 16))
+    }
+}
+
+struct DecadeView: View {
+    @Environment(Spotify.self) private var spotify
+    let year: Int
+    let tracks: [Track]
+
+    /// O Spotify recusa filas enormes: manda 100 por vez.
+    private func play(_ list: some Sequence<Track>) {
+        let uris = Array(list.lazy.map(\.uri).prefix(100))
+        Task { await spotify.play(tracks: uris) }
+    }
+
+    var body: some View {
+        List {
+            VStack(spacing: 14) {
+                DecadeCover(year: year, tracks: tracks).frame(width: 220)
+                HStack(spacing: 12) {
+                    Button("Tocar", systemImage: "play.fill") { play(tracks) }.buttonStyle(.glassProminent)
+                    Button("Aleatório", systemImage: "shuffle") { play(tracks.shuffled()) }.buttonStyle(.glass)
                 }
-            case 1980: // sol neon e grade em perspectiva
-                circle(0.5, 0.4, 0.27, palette[2])
-                context.fill(Path(CGRect(x: 0, y: h * 0.55, width: w, height: h * 0.45)), with: .color(palette[0]))
-                var grid = Path()
-                for i in -6...6 {
-                    grid.move(to: CGPoint(x: w * (0.5 + Double(i) * 0.05), y: h * 0.55))
-                    grid.addLine(to: CGPoint(x: w * (0.5 + Double(i) * 0.22), y: h))
-                }
-                for y in [0.55, 0.59, 0.65, 0.74, 0.86] {
-                    grid.move(to: CGPoint(x: 0, y: h * y))
-                    grid.addLine(to: CGPoint(x: w, y: h * y))
-                }
-                context.stroke(grid, with: .color(.cyan.opacity(0.8)), lineWidth: 1)
-            case 1990: // formas soltas
-                circle(0.78, 0.22, 0.16, palette[2])
-                circle(0.18, 0.55, 0.08, .pink)
-                var wave = Path()
-                wave.move(to: CGPoint(x: w * 0.08, y: h * 0.22))
-                for i in 1...6 {
-                    wave.addLine(to: CGPoint(x: w * (0.08 + Double(i) * 0.08), y: h * (i % 2 == 0 ? 0.22 : 0.12)))
-                }
-                context.stroke(wave, with: .color(.white), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                var triangle = Path()
-                triangle.addLines([CGPoint(x: w * 0.6, y: h * 0.62), CGPoint(x: w * 0.92, y: h * 0.54), CGPoint(x: w * 0.82, y: h * 0.86)])
-                triangle.closeSubpath()
-                context.fill(triangle, with: .color(.pink.opacity(0.85)))
-            case 2000: // bolhas brilhantes
-                for (x, y, r) in [(0.76, 0.28, 0.24), (0.3, 0.2, 0.12), (0.52, 0.52, 0.07), (0.9, 0.66, 0.1)] {
-                    circle(x, y, r, palette[2].opacity(0.35))
-                    circle(x - r * 0.3, y - r * 0.35, r * 0.25, .white.opacity(0.85))
-                }
-            case 2010: // montanhas geométricas
-                circle(0.7, 0.28, 0.14, palette[2])
-                for (left, top, right, shade) in [(-0.2, 0.35, 0.75, palette[1].opacity(0.75)), (0.25, 0.5, 1.2, palette[1])] {
-                    var hill = Path()
-                    hill.addLines([CGPoint(x: w * left, y: h), CGPoint(x: w * (left + right) / 2, y: h * top), CGPoint(x: w * right, y: h)])
-                    hill.closeSubpath()
-                    context.fill(hill, with: .color(shade))
-                }
-            case 2020: // manchas de luz
-                var soft = context
-                soft.addFilter(.blur(radius: w * 0.14))
-                for (x, y, r, shade) in [(0.8, 0.2, 0.3, palette[2]), (0.2, 0.45, 0.28, Color.purple), (0.75, 0.75, 0.25, Color.pink)] {
-                    soft.fill(Path(ellipseIn: CGRect(x: w * (x - r), y: h * y - w * r, width: w * r * 2, height: w * r * 2)), with: .color(shade))
-                }
-            default: // disco antigo
-                for i in 0..<8 { circle(0.7, 0.32, 0.5 - Double(i) * 0.06, i % 2 == 0 ? palette[2].opacity(0.5) : palette[0]) }
+                if let m = spotify.message { Text(m).font(.footnote) }
             }
-            // Escurece embaixo para o ano ficar legível.
-            context.fill(Path(CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5)),
-                         with: .linearGradient(Gradient(colors: [.clear, .black.opacity(0.65)]),
-                                               startPoint: CGPoint(x: 0, y: h * 0.5), endPoint: CGPoint(x: 0, y: h)))
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                Button { play(tracks[index...]) } label: {
+                    HStack(spacing: 12) {
+                        Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 48)
+                        VStack(alignment: .leading) {
+                            Text(track.name).lineLimit(1)
+                            Text(track.artists.map(\.name).joined(separator: ", "))
+                                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain).listRowBackground(Color.clear)
+                .addToPlaylist(track)
+            }
         }
-        .aspectRatio(1, contentMode: .fit)
-        .overlay(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: -4) {
-                Text("ANOS").font(.caption.weight(.heavy)).tracking(3)
-                Text(String(year)).font(.system(size: 40, weight: .black, design: year < 1980 ? .serif : .rounded))
-            }
-            .foregroundStyle(.white).shadow(radius: 6).padding(12)
-        }
-        .clipShape(.rect(cornerRadius: 16))
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle("Anos \(year)")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -3277,55 +3245,5 @@ struct OnThisDay: View {
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
         .navigationTitle("Neste dia")
-    }
-}
-
-/// Mosaico de capas em tela cheia; uma vira de cada vez.
-struct CoverWall: View {
-    @Environment(Spotify.self) private var spotify
-    @State private var shown: [URL] = []
-    @State private var turns = [Int](repeating: 0, count: 18)
-
-    private var pool: [URL] {
-        let all = spotify.albums.compactMap { $0.images?.first?.url }
-            + spotify.liked.compactMap { $0.album?.images?.first?.url }
-            + spotify.recent.compactMap { $0.album?.images?.first?.url }
-        return Array(Set(all))
-    }
-
-    var body: some View {
-        GeometryReader { box in
-            let side = max(box.size.width / 6, box.size.height / 3)
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 0), count: 6), spacing: 0) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { index, url in
-                    Cover(url: url, radius: 0)
-                        .frame(width: side, height: side)
-                        .id(url)
-                        .transition(.opacity)
-                        .rotation3DEffect(.degrees(Double(turns[index]) * 360), axis: (x: 0, y: 1, z: 0))
-                }
-            }
-            .frame(width: box.size.width, height: box.size.height)
-            .clipped()
-        }
-        // Desfaz as margens da tela deitada para o mosaico ir até as bordas.
-        .padding(.horizontal, -64).padding(.vertical, -20)
-        .ignoresSafeArea()
-        .task {
-            let covers = pool
-            guard !covers.isEmpty else { return }
-            let mixed = covers.shuffled()
-            shown = (0..<18).map { mixed[$0 % mixed.count] }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.4))
-                if Task.isCancelled { return }
-                let cell = Int.random(in: 0..<18)
-                guard let next = covers.filter({ !shown.contains($0) }).randomElement() else { continue }
-                withAnimation(.smooth(duration: 0.9)) {
-                    turns[cell] += 1
-                    shown[cell] = next
-                }
-            }
-        }
     }
 }
