@@ -19,4 +19,14 @@ targets:
       properties:
         CFBundleDisplayName: Spot
         UILaunchScreen: {}
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: liked
+            UIApplicationShortcutItemTitle: Curtidas
+            UIApplicationShortcutItemIconSymbolName: heart.fill
+          - UIApplicationShortcutItemType: search
+            UIApplicationShortcutItemTitle: Buscar
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
+          - UIApplicationShortcutItemType: shuffle
+            UIApplicationShortcutItemTitle: Aleatório
+            UIApplicationShortcutItemIconSymbolName: shuffle
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

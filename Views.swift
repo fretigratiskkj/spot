@@ -1,6 +1,8 @@
 import SwiftUI
 import PhotosUI
 import CoreImage
+import Translation
+import NaturalLanguage
 
 struct Cover: View {
     let url: URL?
@@ -869,6 +871,7 @@ struct NowPlaying: View {
     @State private var following = false
     @State private var tone = Color(white: 0.25)
     @State private var upNext: Track?
+    @State private var shared: Track?
     @State private var bpm: Int?
     @State private var compact = false
     @State private var back = 0
@@ -928,6 +931,9 @@ struct NowPlaying: View {
         .foregroundStyle(.white).tint(coverColors ? coverColor(hue, sat, 1) : .white)
         .fullScreenCover(isPresented: $zoom) { CoverViewer(url: art) }
         .sheet(isPresented: $fullLyrics) { LyricsScreen(saved: $saved) }
+        .sheet(isPresented: Binding(get: { shared != nil }, set: { if !$0 { shared = nil } })) {
+            if let shared { SongCard(track: shared) }
+        }
         .sheet(isPresented: $showQueue) { QueueView() }
         .sheet(item: $artist) { item in NavigationStack { ArtistView(item: item) } }
         .task(id: track?.uri) { await loadTrack() }
@@ -987,6 +993,7 @@ struct NowPlaying: View {
                         }
                     }
                     Button("Ver artista", systemImage: "person") { openArtist() }
+                    Button("Cartão para stories", systemImage: "photo.on.rectangle") { shared = track }
                 }
             } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
         }
@@ -1171,6 +1178,7 @@ struct LyricsScreen: View {
     @Binding var saved: Bool
     @State private var card: String?
     @State private var showQueue = false
+    @State private var translate = false
 
     var body: some View {
         let track = spotify.now?.item
@@ -1195,7 +1203,16 @@ struct LyricsScreen: View {
                         .sheet(isPresented: Binding(get: { card != nil }, set: { if !$0 { card = nil } })) { LyricCard(track: track) }
                 }
             }
-            LyricsView()
+            LyricsView(translate: translate)
+                .overlay(alignment: .bottomLeading) {
+                    Button(translate ? "Esconder tradução" : "Traduzir letra", systemImage: "translate") {
+                        withAnimation { translate.toggle() }
+                    }
+                    .labelStyle(.iconOnly).font(.title3)
+                    .foregroundStyle(translate ? .black : .white)
+                    .frame(width: 44, height: 44)
+                    .background(translate ? Color.white : Color.white.opacity(0.18), in: .circle)
+                }
             SeekBar(flat: true)
             HStack {
                 Spacer()
@@ -1486,7 +1503,11 @@ struct Detail: View {
 struct LyricsView: View {
     @Environment(Spotify.self) private var spotify
     @State private var lines: [Line] = []
+    var translate = false
     @State private var nudge = 0.0
+    @State private var translated: [Int: String] = [:]
+    @State private var config: TranslationSession.Configuration?
+    @State private var note: String?
     private var apple: Bool { style == "apple" }
     private var left: Bool { style != "nova" }
     @AppStorage("lyricSize") private var lyricSize = 22.0
@@ -1505,7 +1526,16 @@ struct LyricsView: View {
                         VStack(alignment: left ? .leading : .center, spacing: apple ? 30 : left ? 22 : 24) {
                             if lines.isEmpty { Text("Sem letra sincronizada.").foregroundStyle(.secondary) }
                             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                                row(index, line, current: current, at: position)
+                                VStack(alignment: left ? .leading : .center, spacing: 6) {
+                                    row(index, line, current: current, at: position)
+                                    if translate, let text = translated[line.id] {
+                                        Text(text)
+                                            .font(.system(size: lyricSize - 3, weight: .semibold))
+                                            .multilineTextAlignment(left ? .leading : .center)
+                                            .opacity(index == current ? 0.85 : 0.35)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: left ? .leading : .center)
                             }
                         }
                         .padding(.vertical, left ? 140 : 160)
@@ -1518,6 +1548,7 @@ struct LyricsView: View {
                     }
                 }
             }
+            if translate, let note { Text(note).font(.caption).foregroundStyle(.secondary) }
             if !lines.isEmpty {
                 HStack(spacing: 16) {
                     Button("Atrasar", systemImage: "minus.circle") { nudge -= 0.3; keep() }.labelStyle(.iconOnly)
@@ -1527,9 +1558,43 @@ struct LyricsView: View {
             }
         }
         .task(id: spotify.now?.item?.uri) {
-            lines = []; nudge = UserDefaults.standard.double(forKey: "nudge." + (spotify.now?.item?.uri ?? ""))
+            lines = []; translated = [:]; note = nil; nudge = UserDefaults.standard.double(forKey: "nudge." + (spotify.now?.item?.uri ?? ""))
             if let track = spotify.now?.item { lines = await spotify.lyrics(for: track) }
         }
+        .onChange(of: translate) { prepare() }
+        .onChange(of: lines.map(\.text)) { prepare() }
+        .translationTask(config) { session in
+            let requests = lines.filter { !$0.text.isEmpty }
+                .map { TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.id)) }
+            let song = spotify.now?.item?.uri
+            do {
+                let responses = try await session.translations(from: requests)
+                guard spotify.now?.item?.uri == song else { return }
+                var result: [Int: String] = [:]
+                for response in responses {
+                    if let id = response.clientIdentifier.flatMap({ Int($0) }), response.targetText != response.sourceText {
+                        result[id] = response.targetText
+                    }
+                }
+                translated = result
+            } catch is CancellationError {
+            } catch {
+                note = "Não deu para traduzir esta letra."
+            }
+        }
+    }
+
+    /// Só traduz quando o botão está ligado. O idioma da música é detectado pelo próprio iPhone.
+    private func prepare() {
+        note = nil
+        guard translate, !lines.isEmpty else { return }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(lines.map(\.text).joined(separator: "\n"))
+        guard let language = recognizer.dominantLanguage else { note = "Não reconheci o idioma."; return }
+        if language == .portuguese { note = "Essa letra já está em português."; return }
+        let source = Locale.Language(identifier: language.rawValue)
+        if config?.source == source { config?.invalidate() }
+        else { config = TranslationSession.Configuration(source: source, target: Locale.Language(identifier: "pt-BR")) }
     }
 
     @ViewBuilder private func row(_ index: Int, _ line: Line, current: Int, at position: Double) -> some View {
@@ -2321,11 +2386,38 @@ struct LyricCard: View {
     }
 }
 
+/// Carrega a capa e a cor e abre o cartão da música.
+struct SongCard: View {
+    let track: Track
+    @State private var cover: UIImage?
+    @State private var tone = Color(white: 0.3)
+    @State private var ready = false
+
+    var body: some View {
+        Group {
+            if ready { SharePreviewSheet(track: track, verses: "", cover: cover, tone: tone, song: true) }
+            else { ProgressView() }
+        }
+        .task {
+            if let url = track.album?.images?.first?.url {
+                if let color = await averageColor(url) {
+                    var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                    color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+                    tone = Color(hue: h, saturation: min(s, 0.7), brightness: min(max(b, 0.35), 0.7))
+                }
+                if let (data, _) = try? await URLSession.shared.data(from: url) { cover = UIImage(data: data) }
+            }
+            ready = true
+        }
+    }
+}
+
 struct SharePreviewSheet: View {
     let track: Track
     let verses: String
     let cover: UIImage?
     let tone: Color
+    var song = false
     @State private var kind = "Letra"
     @State private var style = 0
 
@@ -2378,10 +2470,11 @@ struct SharePreviewSheet: View {
         let image = rendered
         VStack(spacing: 18) {
             ScrollView { card.padding(.top, 24) }
-            Picker("Tipo", selection: $kind) {
+                .onAppear { if song { kind = "Música" } }
+            if !song { Picker("Tipo", selection: $kind) {
                 Text("Música").tag("Música")
                 Text("Letra").tag("Letra")
-            }.pickerStyle(.segmented).frame(width: 200)
+            }.pickerStyle(.segmented).frame(width: 200) }
             HStack(spacing: 24) {
                 ForEach(0..<3, id: \.self) { index in
                     Button { style = index } label: {

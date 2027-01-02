@@ -53,8 +53,8 @@ private struct DeezerList: Decodable { let data: [DeezerID] }
 private struct DeezerID: Decodable { let id: Int }
 private struct DeezerTrack: Decodable { let bpm: Double? }
 /// Trecho cantado: quantas letras vêm antes, quantas tem e quando começa e termina.
-struct Word { let offset: Int; let count: Int; let start: Double; let end: Double? }
-struct Line: Identifiable { let id: Int; let time: Double; let text: String; var words: [Word] = [] }
+struct Word: Codable { let offset: Int; let count: Int; let start: Double; let end: Double? }
+struct Line: Identifiable, Codable { let id: Int; let time: Double; let text: String; var words: [Word] = [] }
 struct Devices: Decodable { let devices: [Device] }
 private struct Token: Decodable { let scope: String?; let access_token: String; let expires_in: Double; let refresh_token: String? }
 
@@ -508,7 +508,20 @@ private enum Keychain {
     }
 
     /// Letras sincronizadas do LRCLIB (serviço aberto, separado do Spotify).
+    /// A letra fica guardada no celular depois da primeira vez.
     func lyrics(for track: Track) async -> [Line] {
+        let folder = URL.cachesDirectory.appending(path: "letras")
+        let file = folder.appending(path: (track.uri.split(separator: ":").last.map(String.init) ?? "faixa") + ".json")
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([Line].self, from: data) { return saved }
+        let lines = await download(for: track)
+        if !lines.isEmpty {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? JSONEncoder().encode(lines).write(to: file, options: .atomic)
+        }
+        return lines
+    }
+
+    private func download(for track: Track) async -> [Line] {
         if track.uri.contains(":episode:") { return [] }
         let base: [URLQueryItem] = [.init(name: "track_name", value: track.name),
                                     .init(name: "artist_name", value: track.artists.first?.name ?? "")]
