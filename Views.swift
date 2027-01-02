@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import CoreImage
 import CoreMotion
+import CoreHaptics
 import Translation
 import NaturalLanguage
 
@@ -879,8 +880,10 @@ struct NowPlaying: View {
     @State private var back = 0
     @State private var wide = false
     @State private var forward = 0
+    @State private var haptics: CHHapticEngine?
 
     @AppStorage("accent") private var accent = "Rosa"
+    @AppStorage("bpmHaptics") private var bpmHaptics = false
     @AppStorage("coverColors") private var coverColors = false
     @AppStorage("coverHue") private var hue = 0.0
     @AppStorage("coverSat") private var sat = 0.0
@@ -954,6 +957,32 @@ struct NowPlaying: View {
             withAnimation {
                 tone = Color(hue: h, saturation: s, brightness: min(b, 0.5))
             }
+        }
+        .task(id: pulseKey) { await pulse() }
+    }
+
+    /// Muda sempre que o pulso precisa parar ou recomeçar num ritmo diferente.
+    private var pulseKey: String { "\(bpmHaptics)-\(playing)-\(bpm ?? 0)-\(track?.uri ?? "")" }
+
+    /// Uma batida leve a cada tempo da música, enquanto ela toca.
+    private func pulse() async {
+        guard bpmHaptics, playing, let bpm, bpm > 0,
+              CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
+        let engine = haptics ?? (try? CHHapticEngine())
+        guard let engine else { return }
+        haptics = engine
+        try? engine.start()
+        let interval = 60 / Double(bpm)
+        while !Task.isCancelled {
+            let tap = CHHapticEvent(eventType: .hapticTransient, parameters: [
+                .init(parameterID: .hapticIntensity, value: 0.45),
+                .init(parameterID: .hapticSharpness, value: 0.3)
+            ], relativeTime: 0)
+            if let pattern = try? CHHapticPattern(events: [tap], parameters: []),
+               let player = try? engine.makePlayer(with: pattern) {
+                try? player.start(atTime: CHHapticTimeImmediate)
+            }
+            try? await Task.sleep(for: .seconds(interval))
         }
     }
 
@@ -1437,7 +1466,6 @@ struct Detail: View {
         }
         .listStyle(.plain)
         .animation(.smooth, value: spotify.now?.item?.uri)
-        .searchable(text: $query, prompt: "Encontrar nesta página")
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
         .task { tracks = await spotify.tracks(of: item.id); loading = false }
@@ -2696,13 +2724,12 @@ func coverColor(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Co
 struct ModesSection: View {
     @State private var clock = false
     @State private var car = false
-    @State private var stage = false
     @AppStorage("holo") private var holo = true
+    @AppStorage("bpmHaptics") private var bpmHaptics = false
     var body: some View {
         Section("Modos") {
-            Button("Letra gigante", systemImage: "textformat.size") { stage = true }
-                .fullScreenCover(isPresented: $stage) { Sideways { LyricsStage() } }
             Toggle("Capa holográfica", isOn: $holo)
+            Toggle("Batida no BPM", isOn: $bpmHaptics)
             Button("Modo relógio", systemImage: "clock") { clock = true }
                 .fullScreenCover(isPresented: $clock) { Sideways { ClockMode() } }
             Button("Modo carro", systemImage: "car") { car = true }
