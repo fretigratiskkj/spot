@@ -971,7 +971,7 @@ struct NowPlaying: View {
         let engine = haptics ?? (try? CHHapticEngine())
         guard let engine else { return }
         haptics = engine
-        try? engine.start()
+        try? await engine.start()
         let interval = 60 / Double(bpm)
         while !Task.isCancelled {
             let tap = CHHapticEvent(eventType: .hapticTransient, parameters: [
