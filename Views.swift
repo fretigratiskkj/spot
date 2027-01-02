@@ -96,6 +96,8 @@ struct Home: View {
                                 Button { surprise() } label: { chip("Me surpreenda", "dice") }
                             }
                             NavigationLink { TimeMachine() } label: { chip("Máquina do tempo", "clock.arrow.circlepath") }
+                            NavigationLink { Radar() } label: { chip("Lançamentos", "dot.radiowaves.left.and.right") }
+                            NavigationLink { OnThisDay() } label: { chip("Neste dia", "calendar") }
                         }.padding(.horizontal)
                     }.buttonStyle(Bounce())
                     if let m = spotify.message { Text(m).padding(.horizontal) }
@@ -2599,8 +2601,11 @@ func coverColor(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Co
 struct ModesSection: View {
     @State private var clock = false
     @State private var car = false
+    @State private var wall = false
     var body: some View {
         Section("Modos") {
+            Button("Parede de capas", systemImage: "square.grid.3x3.fill") { wall = true }
+                .fullScreenCover(isPresented: $wall) { Sideways { CoverWall() } }
             Button("Modo relógio", systemImage: "clock") { clock = true }
                 .fullScreenCover(isPresented: $clock) { Sideways { ClockMode() } }
             Button("Modo carro", systemImage: "car") { car = true }
@@ -3152,5 +3157,175 @@ struct LikeBurst: View {
                 }
             }
             .allowsHitTesting(false)
+    }
+}
+
+/// Álbuns e singles dos artistas seguidos que saíram nos últimos 90 dias.
+struct Radar: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var checked = 0
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if loading {
+                ProgressView("Olhando \(checked) de \(spotify.followed.count) artistas…", value: Double(checked), total: Double(max(spotify.followed.count, 1)))
+                    .listRowBackground(Color.clear)
+            } else if spotify.releases.isEmpty {
+                Text(spotify.followed.isEmpty ? "Siga alguns artistas para ver os lançamentos aqui."
+                     : "Nada novo nos últimos 90 dias, ou o Spotify não respondeu. Puxe para tentar de novo.")
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(spotify.releases, id: \.uri) { album in
+                NavigationLink {
+                    Detail(item: Item(id: album.uri, name: album.name, detail: album.artists?.first?.name ?? "", url: album.images?.first?.url))
+                } label: {
+                    HStack(spacing: 12) {
+                        Cover(url: album.images?.first?.url, radius: 8).frame(width: 64)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(album.name).bold().lineLimit(1)
+                            Text(album.artists?.first?.name ?? "").font(.footnote).lineLimit(1)
+                            Text((album.album_type == "single" ? "Single • " : "Álbum • ") + pretty(album.release_date))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }.listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle("Lançamentos")
+        .task { if spotify.releases.isEmpty { await scan() } }
+        .refreshable { await scan() }
+    }
+
+    private func pretty(_ date: String?) -> String {
+        (date ?? "").split(separator: "-").reversed().joined(separator: "/")
+    }
+
+    private func scan() async {
+        if loading { return }
+        loading = true
+        defer { loading = false }
+        checked = 0
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd"
+        let limit = format.string(from: Date.now.addingTimeInterval(-90 * 86400))
+        var found: [String: Album] = [:]
+        for artist in spotify.followed {
+            for group in ["album", "single"] {
+                for album in await spotify.albums(of: artist.uri, groups: group, pages: 1) where (album.release_date ?? "") >= limit {
+                    found[album.uri] = album
+                }
+                // Pausa curta para não estourar o limite de pedidos do Spotify.
+                try? await Task.sleep(for: .milliseconds(250))
+                if Task.isCancelled { return }
+            }
+            checked += 1
+        }
+        spotify.releases = found.values.sorted { ($0.release_date ?? "") > ($1.release_date ?? "") }
+    }
+}
+
+/// Músicas curtidas nesta mesma semana em anos anteriores.
+struct OnThisDay: View {
+    @Environment(Spotify.self) private var spotify
+
+    private var groups: [(years: Int, tracks: [Track])] {
+        let parser = ISO8601DateFormatter()
+        let dated = spotify.liked.compactMap { track in
+            spotify.likedDates[track.uri].flatMap { parser.date(from: $0) }.map { (track: track, date: $0) }
+        }
+        return (1...20).compactMap { years in
+            guard let day = Calendar.current.date(byAdding: .year, value: -years, to: .now) else { return nil }
+            let tracks = dated.filter { abs($0.date.timeIntervalSince(day)) <= 3.5 * 86400 }.map(\.track)
+            return tracks.isEmpty ? nil : (years: years, tracks: tracks)
+        }
+    }
+
+    var body: some View {
+        let found = groups
+        List {
+            if spotify.loadingLiked { Text("Ainda carregando as curtidas…").listRowBackground(Color.clear) }
+            else if found.isEmpty { Text("Você não curtiu nada nesta semana em anos anteriores.").listRowBackground(Color.clear) }
+            if let m = spotify.message { Text(m).font(.footnote).listRowBackground(Color.clear) }
+            ForEach(found, id: \.years) { group in
+                Section("Há \(group.years) \(group.years == 1 ? "ano" : "anos")") {
+                    ForEach(Array(group.tracks.enumerated()), id: \.offset) { index, track in
+                        Button {
+                            spotify.preview(track)
+                            Task { await spotify.play(tracks: Array(group.tracks[index...].prefix(100).map(\.uri))) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Cover(url: track.album?.images?.first?.url, radius: 6).frame(width: 48)
+                                VStack(alignment: .leading) {
+                                    Text(track.name).lineLimit(1)
+                                    Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }.contentShape(.rect)
+                        }
+                        .buttonStyle(PressStyle()).listRowBackground(Color.clear)
+                        .swipeToQueue(track)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle("Neste dia")
+    }
+}
+
+/// Mosaico de capas em tela cheia; uma vira de cada vez.
+struct CoverWall: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var shown: [URL] = []
+    @State private var turns = [Int](repeating: 0, count: 18)
+
+    private var pool: [URL] {
+        let all = spotify.albums.compactMap { $0.images?.first?.url }
+            + spotify.liked.compactMap { $0.album?.images?.first?.url }
+            + spotify.recent.compactMap { $0.album?.images?.first?.url }
+        return Array(Set(all))
+    }
+
+    var body: some View {
+        GeometryReader { box in
+            let side = max(box.size.width / 6, box.size.height / 3)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 0), count: 6), spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { index, url in
+                    Cover(url: url, radius: 0)
+                        .frame(width: side, height: side)
+                        .id(url)
+                        .transition(.opacity)
+                        .rotation3DEffect(.degrees(Double(turns[index]) * 360), axis: (x: 0, y: 1, z: 0))
+                }
+            }
+            .frame(width: box.size.width, height: box.size.height)
+            .clipped()
+        }
+        // Desfaz as margens da tela deitada para o mosaico ir até as bordas.
+        .padding(.horizontal, -64).padding(.vertical, -20)
+        .ignoresSafeArea()
+        .task {
+            let covers = pool
+            guard !covers.isEmpty else { return }
+            let mixed = covers.shuffled()
+            shown = (0..<18).map { mixed[$0 % mixed.count] }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.4))
+                if Task.isCancelled { return }
+                let cell = Int.random(in: 0..<18)
+                guard let next = covers.filter({ !shown.contains($0) }).randomElement() else { continue }
+                withAnimation(.smooth(duration: 0.9)) {
+                    turns[cell] += 1
+                    shown[cell] = next
+                }
+            }
+        }
     }
 }

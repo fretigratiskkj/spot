@@ -37,7 +37,7 @@ struct Playlist: Decodable { let uri: String; let name: String; let images: [Art
 struct Following: Decodable { let artists: Page<TopArtist> }
 struct Page<T: Decodable>: Decodable { let items: [T] }
 struct SavedAlbum: Decodable { let album: Album }
-struct SavedTrack: Decodable { let track: Track }
+struct SavedTrack: Decodable { let track: Track; let added_at: String? }
 struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
 struct Device: Decodable { let id: String?; let type: String; let name: String; let is_active: Bool }
 struct Entry: Decodable { let item: Track?; let track: Track? }
@@ -75,6 +75,10 @@ private enum Keychain {
     var albums: [Album] = []
     var playlists: [Playlist] = []
     var liked: [Track] = []
+    /// Quando cada música foi curtida (data no formato ISO 8601).
+    var likedDates: [String: String] = [:]
+    /// Lançamentos já buscados, para não repetir dezenas de pedidos.
+    var releases: [Album] = []
     var now: Playback?
     var fetched = Date.now
     private var granted = ""
@@ -129,7 +133,7 @@ private enum Keychain {
         if let new = t.refresh_token { Keychain.save(new) }
     }
 
-    func logout() { Keychain.save(nil); access = ""; expires = .distantPast; loggedIn = false }
+    func logout() { releases = []; likedDates = [:]; Keychain.save(nil); access = ""; expires = .distantPast; loggedIn = false }
 
     /// Um pedido de token por vez: o Spotify troca o refresh token, e dois pedidos juntos se atrapalham.
     private func renew() async throws {
@@ -214,6 +218,7 @@ private enum Keychain {
         if let page: Page<Playlist> = await fetch("me/playlists?limit=50") { playlists = page.items }
         if let page: Page<SavedAlbum> = await fetch("me/albums?limit=50") { albums = page.items.map(\.album) }
         if let page: Page<SavedTrack> = await fetch("me/tracks?limit=50") {
+            for saved in page.items { likedDates[saved.track.uri] = saved.added_at }
             if liked.count <= 50 || page.items.count < 50 { liked = page.items.map(\.track) }
             if page.items.count == 50 { Task { await loadAllLiked() } }
         }
@@ -238,6 +243,7 @@ private enum Keychain {
             do {
                 let page: Page<SavedTrack> = try await get("me/tracks?limit=50&offset=\(offset)")
                 all += page.items.map(\.track)
+                for saved in page.items { likedDates[saved.track.uri] = saved.added_at }
                 if all.count > liked.count { liked = all }
                 if page.items.count < 50 { break }
                 offset += 50
