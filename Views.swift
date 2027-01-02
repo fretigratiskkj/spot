@@ -1209,46 +1209,59 @@ struct Detail: View {
         return all
     }
     @State private var picked: PhotosPickerItem?
+    @State private var picking = false
+    @State private var deleting = false
+    @State private var editMode: EditMode = .inactive
+    @Environment(\.dismiss) private var dismiss
+    private var link: URL {
+        URL(string: "https://open.spotify.com/" + item.id.split(separator: ":").dropFirst().joined(separator: "/"))!
+    }
+    private var summary: String {
+        guard let tracks else { return "" }
+        let minutes = tracks.reduce(0) { $0 + $1.duration_ms } / 60000
+        let time = minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
+        return "\(tracks.count) \(tracks.count == 1 ? "música" : "músicas"), \(time)"
+    }
     private var editable: Bool { item.id.contains(":playlist:") && spotify.owns(item.id) }
 
     var body: some View {
         List {
-            VStack(spacing: 12) {
-                Cover(url: item.url, radius: 14).frame(width: 220)
-                    .onTapGesture { zoom = true }
-                    .fullScreenCover(isPresented: $zoom) { CoverViewer(url: item.url) }
-                Text(title ?? item.name).font(.title2.bold()).frame(maxWidth: .infinity, alignment: .leading)
-                if mixed.split(separator: "\n").contains(where: { $0 == item.id }) {
-                    MixedBadge().frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 16) {
+                    Cover(url: item.url, radius: 10).frame(width: 130)
+                        .onTapGesture { zoom = true }
+                        .fullScreenCover(isPresented: $zoom) { CoverViewer(url: item.url) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title ?? item.name).font(.title.bold()).lineLimit(3)
+                        Text(summary).font(.subheadline).foregroundStyle(.secondary)
+                        if mixed.split(separator: "\n").contains(where: { $0 == item.id }) { MixedBadge() }
+                    }
+                    Spacer(minLength: 0)
                 }
                 if let m = spotify.message { Text(m).font(.footnote) }
-                HStack(spacing: 24) {
-                    ShareLink(item: URL(string: "https://open.spotify.com/" + item.id.split(separator: ":").dropFirst().joined(separator: "/"))!) {
-                        Image(systemName: "square.and.arrow.up")
-                    }.accessibilityLabel("Compartilhar")
-                    Button { if let url = URL(string: item.id) { openURL(url) } } label: {
-                        Image(systemName: "arrow.down.circle")
-                    }.accessibilityLabel("Baixar no Spotify")
-                    Menu {
-                        Picker("Classificar", selection: $sorting) { ForEach(["Original", "Título", "Artista"], id: \.self) { Text($0).tag($0) } }
-                    } label: { Image(systemName: "arrow.up.arrow.down") }.accessibilityLabel("Classificar")
-                    Spacer()
-                    Button {
-                        Task { await spotify.play(context: item.id); await spotify.setting("/shuffle?state=true") }
-                    } label: { Image(systemName: "shuffle") }.accessibilityLabel("Aleatório")
+                HStack(spacing: 22) {
                     Button { Task { await spotify.play(context: item.id) } } label: {
                         Image(systemName: "play.fill").font(.title2).foregroundStyle(.black)
-                            .frame(width: 56, height: 56)
-                            .background(accentColors[accent] ?? .pink, in: .circle)
+                            .frame(width: 52, height: 52)
+                            .background(.white, in: .circle)
                     }.accessibilityLabel("Tocar")
-                }.buttonStyle(.borderless).font(.title3).tint(.secondary)
-                if editable {
-                    Button("Adicionar músicas", systemImage: "plus") { adding = true }.buttonStyle(.glass)
-                    PhotosPicker(selection: $picked, matching: .images) { Label("Trocar capa", systemImage: "photo") }.buttonStyle(.glass)
-                }
+                    Button { shufflePlay() } label: { Image(systemName: "shuffle") }.accessibilityLabel("Aleatório")
+                    Button { openInSpotify() } label: { Image(systemName: "arrow.down.circle") }
+                        .accessibilityLabel("Baixar no Spotify")
+                    actions
+                    Spacer()
+                }.buttonStyle(.borderless).font(.title2).tint(.secondary)
+                Menu {
+                    Picker("Classificar", selection: $sorting) {
+                        ForEach(["Original", "Título", "Artista"], id: \.self) { Text($0).tag($0) }
+                    }
+                } label: {
+                    Label(sorting == "Original" ? "Ordem original" : sorting, systemImage: "chevron.up.chevron.down")
+                        .font(.subheadline.bold())
+                }.buttonStyle(.glass)
             }
-            .frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
             if loading { ProgressView() }
             else if tracks == nil { Text("O Spotify não libera a lista desta playlist, mas dá para tocar.") }
             ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
@@ -1263,12 +1276,16 @@ struct Detail: View {
                                     .symbolEffect(.variableColor.iterative, isActive: spotify.now?.is_playing == true)
                                     .transition(.scale.combined(with: .opacity))
                             } else { Text("\(index + 1)").foregroundStyle(.secondary) }
-                        }.frame(width: 28)
+                        }.frame(width: 24)
+                        Cover(url: track.album?.images?.first?.url ?? item.url, radius: 6).frame(width: 44)
                         VStack(alignment: .leading) {
                             Text(track.name).lineLimit(1)
                                 .foregroundStyle(spotify.now?.item?.uri == track.uri ? (accentColors[accent] ?? .pink) : Color.primary)
-                            Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
+                            Text(track.artists.map(\.name).joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                         }
+                        Spacer(minLength: 0)
+                        Text(String(format: "%d:%02d", track.duration_ms / 60000, track.duration_ms / 1000 % 60))
+                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(PressStyle()).listRowBackground(Color.clear)
@@ -1278,11 +1295,16 @@ struct Detail: View {
             .onMove(perform: editable && query.isEmpty && sorting == "Original" ? move : nil)
         }
         .toolbar {
-            if editable {
-                Button("Renomear", systemImage: "pencil") { newName = title ?? item.name; renaming = true }
-                EditButton()
-            }
+            if editMode == .active { Button("OK") { editMode = .inactive } }
         }
+        .environment(\.editMode, $editMode)
+        .photosPicker(isPresented: $picking, selection: $picked, matching: .images)
+        .alert("Apagar playlist?", isPresented: $deleting) {
+            Button("Apagar", role: .destructive) {
+                Task { if await spotify.setSaved(item.id, false) { await spotify.load(); dismiss() } }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: { Text("Ela sai da sua biblioteca.") }
         .sheet(isPresented: $adding, onDismiss: { Task { tracks = await spotify.tracks(of: item.id) } }) {
             Search(target: item.id)
         }
@@ -1314,6 +1336,46 @@ struct Detail: View {
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
         .task { tracks = await spotify.tracks(of: item.id); loading = false }
+    }
+
+    private var actions: some View {
+        Menu {
+            Button("Tocar", systemImage: "play") { Task { await spotify.play(context: item.id) } }
+            Button("Abrir no Spotify", systemImage: "arrow.up.forward.square") { openInSpotify() }
+            if editable {
+                Button("Editar nome", systemImage: "pencil") { newName = title ?? item.name; renaming = true }
+                Button("Adicionar músicas", systemImage: "plus") { adding = true }
+                Button("Trocar capa", systemImage: "photo") { picking = true }
+                Button("Reorganizar ou remover", systemImage: "checklist") {
+                    query = ""; sorting = "Original"; editMode = .active
+                }
+                Button("Tornar pública", systemImage: "globe") { setPublic(true) }
+                Button("Tornar privada", systemImage: "lock") { setPublic(false) }
+            }
+            ShareLink(item: link) { Label("Compartilhar", systemImage: "square.and.arrow.up") }
+            Button("Copiar link", systemImage: "link") { UIPasteboard.general.url = link }
+            if editable {
+                Button("Apagar playlist", systemImage: "trash", role: .destructive) { deleting = true }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 32, height: 32).contentShape(.rect)
+        }.accessibilityLabel("Mais opções")
+    }
+
+    private func openInSpotify() {
+        if let url = URL(string: item.id) { openURL(url) }
+    }
+
+    private func shufflePlay() {
+        Task { await spotify.play(context: item.id); await spotify.setting("/shuffle?state=true") }
+    }
+
+    private func setPublic(_ value: Bool) {
+        Task {
+            if await spotify.edit(item.id, "", method: "PUT", body: ["public": value]) {
+                spotify.message = value ? "Playlist pública." : "Playlist privada."
+            }
+        }
     }
 
     private func remove(_ offsets: IndexSet) {
@@ -2489,7 +2551,7 @@ struct ClockMode: View {
             let position = Double(spotify.now?.progress_ms ?? 0) / 1000 + elapsed + offset
             let line = lines.last { $0.time <= position }?.text ?? ""
             HStack(spacing: 40) {
-                AnalogClock(date: time.date, color: red ? Color(red: 0.93, green: 0.2, blue: 0.14) : .white)
+                AnalogClock(color: red ? Color(red: 0.93, green: 0.2, blue: 0.14) : .white)
                     .frame(maxWidth: .infinity)
                     .onTapGesture { red.toggle() }
                 VStack(spacing: 8) {
@@ -2544,54 +2606,75 @@ struct CarMode: View {
     }
 }
 
-/// Mostrador de ponteiros no estilo do modo Em Repouso do iPhone.
+/// Mostrador de ponteiros no estilo do iPhone, com o ponteiro de segundos deslizando.
 struct AnalogClock: View {
-    let date: Date
+    /// Cor dos números e ponteiros. Branco usa o segundo laranja; outra cor pinta tudo (modo noturno).
     let color: Color
 
+    private var accent: Color { color == .white ? .orange : color }
+
     var body: some View {
-        Canvas { context, size in
-            let r: Double = Double(min(size.width, size.height)) / 2
-            let cx: Double = Double(size.width) / 2
-            let cy: Double = Double(size.height) / 2
-            func point(_ turn: Double, _ distance: Double) -> CGPoint {
-                let angle: Double = turn * 2.0 * Double.pi - Double.pi / 2.0
-                let length: Double = r * distance
-                let x: Double = cx + cos(angle) * length
-                let y: Double = cy + sin(angle) * length
-                return CGPoint(x: x, y: y)
+        ZStack {
+            // O mostrador é parado: fica fora da animação para não ser redesenhado a cada quadro.
+            Canvas { context, size in face(context, size) }
+            TimelineView(.animation) { time in
+                Canvas { context, size in hands(context, size, time.date) }
             }
-            func line(_ turn: Double, _ from: Double, _ to: Double, _ width: Double, _ shade: Color) {
-                var path = Path()
-                path.move(to: point(turn, from))
-                path.addLine(to: point(turn, to))
-                context.stroke(path, with: .color(shade), style: StrokeStyle(lineWidth: r * width, lineCap: .round))
-            }
-            for i in 0..<60 {
-                line(Double(i) / 60, 0.92, 0.99, 0.022, i % 5 == 0 ? color : color.opacity(0.65))
-            }
-            for hour in 1...12 {
-                context.draw(Text("\(hour)").font(.system(size: r * 0.2, weight: .semibold, design: .rounded)).foregroundStyle(color),
-                             at: point(Double(hour) / 12, 0.74))
-            }
-            let time = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
-            let second: Double = Double(time.second ?? 0)
-            let minute: Double = Double(time.minute ?? 0) + second / 60.0
-            let hour: Double = Double((time.hour ?? 0) % 12) + minute / 60.0
-            line(hour / 12.0, 0, 0.16, 0.03, color)
-            line(hour / 12.0, 0.16, 0.55, 0.065, color)
-            line(minute / 60.0, 0, 0.16, 0.03, color)
-            line(minute / 60.0, 0.16, 0.94, 0.065, color)
-            line(second / 60 + 0.5, 0, 0.16, 0.012, color)
-            line(second / 60, 0, 0.96, 0.012, color)
-            func dot(_ radius: Double, _ shade: Color) {
-                let side: Double = r * radius
-                let box = CGRect(x: cx - side, y: cy - side, width: side * 2, height: side * 2)
-                context.fill(Path(ellipseIn: box), with: .color(shade))
-            }
-            dot(0.055, color)
-            dot(0.018, .black)
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func point(_ size: CGSize, _ turn: Double, _ distance: Double) -> CGPoint {
+        let radius = Double(min(size.width, size.height)) / 2
+        let angle = turn * 2 * Double.pi - Double.pi / 2
+        return CGPoint(x: Double(size.width) / 2 + cos(angle) * radius * distance,
+                       y: Double(size.height) / 2 + sin(angle) * radius * distance)
+    }
+
+    private func line(_ context: GraphicsContext, _ size: CGSize, _ turn: Double,
+                      _ from: Double, _ to: Double, _ width: Double, _ shade: Color) {
+        var path = Path()
+        path.move(to: point(size, turn, from))
+        path.addLine(to: point(size, turn, to))
+        let radius = Double(min(size.width, size.height)) / 2
+        context.stroke(path, with: .color(shade), style: StrokeStyle(lineWidth: radius * width, lineCap: .round))
+    }
+
+    private func dot(_ context: GraphicsContext, _ size: CGSize, _ scale: Double, _ shade: Color) {
+        let side = Double(min(size.width, size.height)) / 2 * scale
+        let box = CGRect(x: Double(size.width) / 2 - side, y: Double(size.height) / 2 - side,
+                         width: side * 2, height: side * 2)
+        context.fill(Path(ellipseIn: box), with: .color(shade))
+    }
+
+    private func face(_ context: GraphicsContext, _ size: CGSize) {
+        let radius = Double(min(size.width, size.height)) / 2
+        for i in 0..<60 {
+            let major = i % 5 == 0
+            line(context, size, Double(i) / 60, 0.93, 0.985, major ? 0.022 : 0.012, major ? color : color.opacity(0.4))
+        }
+        for hour in 1...12 {
+            context.draw(Text("\(hour)").font(.system(size: radius * 0.22, weight: .medium)).foregroundStyle(color),
+                         at: point(size, Double(hour) / 12, 0.74))
+        }
+    }
+
+    private func hands(_ context: GraphicsContext, _ size: CGSize, _ date: Date) {
+        let time = Calendar.current.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        // A fração do segundo é o que faz o ponteiro deslizar em vez de pular.
+        let second = Double(time.second ?? 0) + Double(time.nanosecond ?? 0) / 1_000_000_000
+        let minute = Double(time.minute ?? 0) + second / 60
+        let hour = Double((time.hour ?? 0) % 12) + minute / 60
+
+        // Hora e minuto: haste fina perto do centro e corpo grosso arredondado.
+        for (turn, length) in [(hour / 12, 0.52), (minute / 60, 0.89)] {
+            line(context, size, turn, 0, 0.17, 0.028, color)
+            line(context, size, turn, 0.19, length, 0.08, color)
+        }
+        dot(context, size, 0.045, color)
+
+        line(context, size, second / 60, -0.17, 0.98, 0.012, accent)
+        dot(context, size, 0.03, accent)
+        dot(context, size, 0.014, .black)
     }
 }

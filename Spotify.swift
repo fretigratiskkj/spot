@@ -422,12 +422,27 @@ private enum Keychain {
     func tracks(of uri: String) async -> [Track]? {
         let part = uri.split(separator: ":").map(String.init)
         guard let kind = part.dropFirst().first, let id = part.last else { return nil }
-        if kind == "album" {
-            let page: Page<Track>? = try? await get("albums/\(id)/tracks?limit=50")
-            return page?.items
+        // A API entrega no máximo 50 por vez: busca até acabar.
+        var all: [Track] = []
+        var offset = 0
+        while true {
+            let query = "?limit=50&offset=\(offset)"
+            let batch: [Track]
+            let count: Int
+            if kind == "album" {
+                guard let page: Page<Track> = try? await get("albums/\(id)/tracks" + query) else { break }
+                batch = page.items
+                count = page.items.count
+            } else {
+                guard let page: Page<Entry> = try? await get("playlists/\(id)/items" + query) else { break }
+                batch = page.items.compactMap { $0.item ?? $0.track }
+                count = page.items.count
+            }
+            all += batch
+            if count < 50 { return all }
+            offset += 50
         }
-        let page: Page<Entry>? = try? await get("playlists/\(id)/items?limit=50")
-        return page?.items.compactMap { $0.item ?? $0.track }
+        return offset == 0 ? nil : all
     }
 
     func start(_ context: String, at track: String) async {
