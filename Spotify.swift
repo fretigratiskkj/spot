@@ -268,7 +268,8 @@ private enum Keychain {
         } catch let error as DecodingError {
             message = "Player: resposta não reconhecida. \(String(describing: error).prefix(160))"
         } catch is CancellationError {
-        } catch let error as URLError where error.code == .cancelled {
+        } catch let error as URLError where error.code == .cancelled || error.code == .networkConnectionLost {
+            // Queda rápida de rede (comum ao voltar para o app): a próxima consulta resolve.
         } catch {
             message = "Player: sem resposta. \(lastError.isEmpty ? error.localizedDescription : lastError)"
         }

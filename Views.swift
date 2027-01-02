@@ -92,17 +92,13 @@ struct Home: View {
                                     .foregroundStyle(filter == name ? .black : .white)
                                     .background(filter == name ? (accentColors[accent] ?? .pink) : Color.white.opacity(0.1), in: .capsule)
                             }
+                            if !spotify.albums.isEmpty {
+                                Button { surprise() } label: { chip("Me surpreenda", "dice") }
+                            }
+                            NavigationLink { TimeMachine() } label: { chip("Máquina do tempo", "clock.arrow.circlepath") }
                         }.padding(.horizontal)
                     }.buttonStyle(Bounce())
                     if let m = spotify.message { Text(m).padding(.horizontal) }
-                    if filter != "Podcasts" && !spotify.albums.isEmpty {
-                        Button("Me surpreenda", systemImage: "dice") { surprise() }
-                            .buttonStyle(.glass).controlSize(.large).padding(.horizontal)
-                    }
-                    if filter != "Podcasts" {
-                        NavigationLink { TimeMachine() } label: { Label("Máquina do tempo", systemImage: "clock.arrow.circlepath") }
-                            .buttonStyle(.glass).controlSize(.large).padding(.horizontal)
-                    }
                     switch filter {
                     case "Podcasts": HomePodcasts()
                     default:
@@ -136,6 +132,13 @@ struct Home: View {
             }
             .refreshable { await spotify.load() }
         }
+    }
+
+    private func chip(_ name: String, _ icon: String) -> some View {
+        Label(name, systemImage: icon)
+            .font(.subheadline.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(Color.white.opacity(0.1), in: .capsule)
     }
 
     /// Sorteia um álbum salvo, evitando o que já está tocando.
@@ -196,6 +199,8 @@ struct Profile: View {
     var page: String? = nil
     @AppStorage("vinyl") private var vinyl = false
     @AppStorage("shake") private var shake = false
+    @AppStorage("likeIcon") private var likeIcon = "heart.fill"
+    @AppStorage("likeColor") private var likeColor = "Degradê"
     @Environment(Spotify.self) private var spotify
     @AppStorage("blurArt") private var blurArt = true
     @AppStorage("corner") private var corner = 10.0
@@ -297,6 +302,17 @@ struct Profile: View {
             Toggle("Capa desfocada no fundo (Liquid Glass)", isOn: $blurArt)
             LabeledContent("Desfoque") { Slider(value: $blur, in: 10...140) }
             LabeledContent("Intensidade") { Slider(value: $strength, in: 0.05...0.8) }
+        }
+        Section("Curtida com dois toques") {
+            Picker("Símbolo", selection: $likeIcon) {
+                ForEach(likeIcons, id: \.name) { Label($0.name, systemImage: $0.symbol).tag($0.symbol) }
+            }
+            Picker("Cor", selection: $likeColor) {
+                Text("Degradê").tag("Degradê")
+                Text("Cor da capa").tag("Capa")
+                Text("Branco").tag("Branco")
+                ForEach(accentColors.keys.sorted(), id: \.self) { Text($0).tag($0) }
+            }
         }
         Section {
             Toggle("Capa como disco de vinil", isOn: $vinyl)
@@ -828,7 +844,8 @@ func averageColor(_ url: URL) async -> UIColor? {
 
 struct NowPlaying: View {
     @Environment(Spotify.self) private var spotify
-    @State private var heart = false
+    @State private var likes = 0
+    @State private var tapped = CGPoint.zero
 
     /// Só curte: tocar duas vezes de novo não remove.
     private func like() {
@@ -836,9 +853,7 @@ struct NowPlaying: View {
         Task {
             guard await spotify.setSaved(uri, true), spotify.now?.item?.uri == uri else { return }
             saved = true
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) { heart = true }
-            try? await Task.sleep(for: .milliseconds(800))
-            withAnimation(.easeOut) { heart = false }
+            likes += 1
         }
     }
     @Environment(\.dismiss) private var dismiss
@@ -877,15 +892,10 @@ struct NowPlaying: View {
                     .scaleEffect(playing ? 1 : 0.86)
                     .animation(.spring(response: 0.5, dampingFraction: 0.7), value: playing)
                     .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
-                    .onTapGesture(count: 2) { like() }
+                    .onTapGesture(count: 2, coordinateSpace: .local) { point in tapped = point; like() }
                     .onTapGesture { zoom = true }
-                    .overlay {
-                        Image(systemName: "heart.fill").font(.system(size: 120)).foregroundStyle(.white)
-                            .shadow(radius: 16)
-                            .scaleEffect(heart ? 1 : 0.4).opacity(heart ? 1 : 0)
-                            .allowsHitTesting(false)
-                    }
-                    .sensoryFeedback(.success, trigger: heart) { _, on in on }
+                    .overlay { LikeBurst(trigger: likes, point: tapped) }
+                    .sensoryFeedback(.success, trigger: likes)
                     .shadow(radius: 24, y: 12)
                     .padding(.vertical, 12)
                 titleRow
@@ -2932,29 +2942,215 @@ struct TimeMachine: View {
     }
 
     var body: some View {
-        List {
-            if spotify.loadingLiked { Text("Ainda carregando as curtidas…").foregroundStyle(.secondary) }
-            if let m = spotify.message { Text(m).font(.footnote) }
-            ForEach(decades, id: \.year) { decade in
-                Button {
-                    Task { await spotify.play(tracks: Array(decade.tracks.shuffled().prefix(100).map(\.uri))) }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text("Anos \(String(decade.year))").font(.title2.bold())
-                            Text("\(decade.tracks.count) \(decade.tracks.count == 1 ? "música" : "músicas")")
-                                .font(.footnote).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if spotify.loadingLiked { Text("Ainda carregando as curtidas…").foregroundStyle(.secondary) }
+                if let m = spotify.message { Text(m).font(.footnote) }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 18) {
+                    ForEach(decades, id: \.year) { decade in
+                        Button {
+                            Task { await spotify.play(tracks: Array(decade.tracks.shuffled().prefix(100).map(\.uri))) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                DecadeCover(year: decade.year)
+                                Text("\(decade.tracks.count) \(decade.tracks.count == 1 ? "música" : "músicas")")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
-                        Spacer()
-                        Image(systemName: "shuffle")
-                    }.contentShape(.rect)
+                        .buttonStyle(Press())
+                        .accessibilityLabel("Tocar anos \(decade.year)")
+                    }
                 }
-                .buttonStyle(PressStyle()).listRowBackground(Color.clear)
-            }
+            }.padding()
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
         .background { Backdrop() }
         .navigationTitle("Máquina do tempo")
+    }
+}
+
+/// Capa desenhada no app, com o visual típico de cada década.
+struct DecadeCover: View {
+    let year: Int
+
+    private var colors: [Color] {
+        func c(_ hex: Int) -> Color {
+            Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
+        }
+        switch year {
+        case 1960: return [c(0xF2542D), c(0xF5A623), c(0x8E2C8F)]
+        case 1970: return [c(0x3B1F14), c(0xC8551B), c(0xF2B441)]
+        case 1980: return [c(0x12002F), c(0x5B0E91), c(0xFF2E97)]
+        case 1990: return [c(0x008C8C), c(0x5B2A86), c(0xFFD23F)]
+        case 2000: return [c(0x0A4DA2), c(0x53C7F0), c(0xE8F7FF)]
+        case 2010: return [c(0x1B1F3B), c(0xE8557A), c(0xF7B267)]
+        case 2020: return [c(0x0B132B), c(0x3A86FF), c(0x2EE6A6)]
+        default: return [c(0x2B2118), c(0x8A6F4D), c(0xE9D8A6)]
+        }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let palette = colors
+            func circle(_ x: Double, _ y: Double, _ r: Double, _ shade: Color) {
+                context.fill(Path(ellipseIn: CGRect(x: w * x - w * r, y: h * y - w * r, width: w * r * 2, height: w * r * 2)), with: .color(shade))
+            }
+            context.fill(Path(CGRect(origin: .zero, size: size)),
+                         with: .linearGradient(Gradient(colors: [palette[0], palette[1]]), startPoint: .zero, endPoint: CGPoint(x: w, y: h)))
+            switch year {
+            case 1960: // anéis psicodélicos
+                for i in 0..<7 { circle(0.72, 0.3, 0.7 - Double(i) * 0.1, palette[i % 3]) }
+            case 1970: // sol com listras
+                circle(0.5, 0.42, 0.34, palette[2])
+                for i in 0..<5 {
+                    let top = h * (0.4 + Double(i) * 0.075)
+                    context.fill(Path(CGRect(x: 0, y: top, width: w, height: h * (0.01 + Double(i) * 0.006))), with: .color(palette[0]))
+                }
+            case 1980: // sol neon e grade em perspectiva
+                circle(0.5, 0.4, 0.27, palette[2])
+                context.fill(Path(CGRect(x: 0, y: h * 0.55, width: w, height: h * 0.45)), with: .color(palette[0]))
+                var grid = Path()
+                for i in -6...6 {
+                    grid.move(to: CGPoint(x: w * (0.5 + Double(i) * 0.05), y: h * 0.55))
+                    grid.addLine(to: CGPoint(x: w * (0.5 + Double(i) * 0.22), y: h))
+                }
+                for y in [0.55, 0.59, 0.65, 0.74, 0.86] {
+                    grid.move(to: CGPoint(x: 0, y: h * y))
+                    grid.addLine(to: CGPoint(x: w, y: h * y))
+                }
+                context.stroke(grid, with: .color(.cyan.opacity(0.8)), lineWidth: 1)
+            case 1990: // formas soltas
+                circle(0.78, 0.22, 0.16, palette[2])
+                circle(0.18, 0.55, 0.08, .pink)
+                var wave = Path()
+                wave.move(to: CGPoint(x: w * 0.08, y: h * 0.22))
+                for i in 1...6 {
+                    wave.addLine(to: CGPoint(x: w * (0.08 + Double(i) * 0.08), y: h * (i % 2 == 0 ? 0.22 : 0.12)))
+                }
+                context.stroke(wave, with: .color(.white), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                var triangle = Path()
+                triangle.addLines([CGPoint(x: w * 0.6, y: h * 0.62), CGPoint(x: w * 0.92, y: h * 0.54), CGPoint(x: w * 0.82, y: h * 0.86)])
+                triangle.closeSubpath()
+                context.fill(triangle, with: .color(.pink.opacity(0.85)))
+            case 2000: // bolhas brilhantes
+                for (x, y, r) in [(0.76, 0.28, 0.24), (0.3, 0.2, 0.12), (0.52, 0.52, 0.07), (0.9, 0.66, 0.1)] {
+                    circle(x, y, r, palette[2].opacity(0.35))
+                    circle(x - r * 0.3, y - r * 0.35, r * 0.25, .white.opacity(0.85))
+                }
+            case 2010: // montanhas geométricas
+                circle(0.7, 0.28, 0.14, palette[2])
+                for (left, top, right, shade) in [(-0.2, 0.35, 0.75, palette[1].opacity(0.75)), (0.25, 0.5, 1.2, palette[1])] {
+                    var hill = Path()
+                    hill.addLines([CGPoint(x: w * left, y: h), CGPoint(x: w * (left + right) / 2, y: h * top), CGPoint(x: w * right, y: h)])
+                    hill.closeSubpath()
+                    context.fill(hill, with: .color(shade))
+                }
+            case 2020: // manchas de luz
+                var soft = context
+                soft.addFilter(.blur(radius: w * 0.14))
+                for (x, y, r, shade) in [(0.8, 0.2, 0.3, palette[2]), (0.2, 0.45, 0.28, Color.purple), (0.75, 0.75, 0.25, Color.pink)] {
+                    soft.fill(Path(ellipseIn: CGRect(x: w * (x - r), y: h * y - w * r, width: w * r * 2, height: w * r * 2)), with: .color(shade))
+                }
+            default: // disco antigo
+                for i in 0..<8 { circle(0.7, 0.32, 0.5 - Double(i) * 0.06, i % 2 == 0 ? palette[2].opacity(0.5) : palette[0]) }
+            }
+            // Escurece embaixo para o ano ficar legível.
+            context.fill(Path(CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5)),
+                         with: .linearGradient(Gradient(colors: [.clear, .black.opacity(0.65)]),
+                                               startPoint: CGPoint(x: 0, y: h * 0.5), endPoint: CGPoint(x: 0, y: h)))
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .overlay(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: -4) {
+                Text("ANOS").font(.caption.weight(.heavy)).tracking(3)
+                Text(String(year)).font(.system(size: 40, weight: .black, design: year < 1980 ? .serif : .rounded))
+            }
+            .foregroundStyle(.white).shadow(radius: 6).padding(12)
+        }
+        .clipShape(.rect(cornerRadius: 16))
+    }
+}
+
+let likeIcons: [(name: String, symbol: String)] = [
+    ("Coração", "heart.fill"), ("Estrela", "star.fill"), ("Fogo", "flame.fill"),
+    ("Nota musical", "music.note"), ("Brilho", "sparkles"), ("Raio", "bolt.fill")
+]
+
+/// Símbolo que salta no lugar do toque, com um anel e pedacinhos voando.
+struct LikeBurst: View {
+    let trigger: Int
+    let point: CGPoint
+    @AppStorage("likeIcon") private var icon = "heart.fill"
+    @AppStorage("likeColor") private var color = "Degradê"
+    @AppStorage("coverHue") private var hue = 0.0
+    @AppStorage("coverSat") private var sat = 0.0
+
+    private struct Frame {
+        var scale = 0.2
+        var opacity = 0.0
+        var tilt = -25.0
+        var rise = 0.0
+        var spread = 0.0
+    }
+
+    private var fill: AnyShapeStyle {
+        switch color {
+        case "Degradê": return AnyShapeStyle(LinearGradient(colors: [.pink, .purple, .orange], startPoint: .topLeading, endPoint: .bottomTrailing))
+        case "Capa": return AnyShapeStyle(coverColor(hue, sat, 1))
+        case "Branco": return AnyShapeStyle(Color.white)
+        default: return AnyShapeStyle(accentColors[color] ?? .pink)
+        }
+    }
+
+    var body: some View {
+        Color.clear
+            .keyframeAnimator(initialValue: Frame(), trigger: trigger) { base, frame in
+                base.overlay {
+                    ZStack {
+                        Circle().stroke(fill, lineWidth: 4)
+                            .frame(width: 60 + 180 * frame.spread, height: 60 + 180 * frame.spread)
+                            .opacity(1 - frame.spread)
+                        ForEach(0..<10, id: \.self) { i in
+                            let angle = Double(i) / 10 * 2 * Double.pi
+                            let far = (i % 2 == 0 ? 130.0 : 95.0) * frame.spread
+                            Image(systemName: icon).font(.system(size: i % 2 == 0 ? 22 : 14))
+                                .foregroundStyle(fill)
+                                .offset(x: cos(angle) * far, y: sin(angle) * far)
+                                .opacity(1 - frame.spread * 0.8)
+                        }
+                        Image(systemName: icon).font(.system(size: 104))
+                            .foregroundStyle(fill)
+                            .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+                            .scaleEffect(frame.scale)
+                            .rotationEffect(.degrees(frame.tilt))
+                    }
+                    .opacity(frame.opacity)
+                    .position(x: point.x, y: point.y + frame.rise)
+                }
+            } keyframes: { _ in
+                KeyframeTrack(\.opacity) {
+                    LinearKeyframe(1, duration: 0.08)
+                    LinearKeyframe(1, duration: 0.65)
+                    LinearKeyframe(0, duration: 0.3)
+                }
+                KeyframeTrack(\.scale) {
+                    SpringKeyframe(1.25, duration: 0.25, spring: .bouncy)
+                    SpringKeyframe(1, duration: 0.45, spring: .bouncy)
+                    CubicKeyframe(0.7, duration: 0.33)
+                }
+                KeyframeTrack(\.tilt) {
+                    SpringKeyframe(12, duration: 0.25, spring: .bouncy)
+                    SpringKeyframe(0, duration: 0.4, spring: .bouncy)
+                }
+                KeyframeTrack(\.rise) {
+                    LinearKeyframe(0, duration: 0.65)
+                    CubicKeyframe(-90, duration: 0.38)
+                }
+                KeyframeTrack(\.spread) {
+                    CubicKeyframe(1, duration: 0.7)
+                    LinearKeyframe(1, duration: 0.33)
+                }
+            }
+            .allowsHitTesting(false)
     }
 }
