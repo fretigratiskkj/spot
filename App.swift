@@ -13,6 +13,7 @@ import AppIntents
 struct Root: View {
     @Environment(Spotify.self) private var spotify
     @Environment(\.webAuthenticationSession) private var session
+    @Environment(\.scenePhase) private var phase
     @State private var showPlayer = false
     @State private var tab = "home"
     @State private var showLiked = false
@@ -39,6 +40,7 @@ struct Root: View {
                 Tab("Buscar", systemImage: "magnifyingglass", value: "search") { Search() }
             }
             .onChange(of: router.pending, initial: true) { run() }
+            .onChange(of: phase) { _, new in if new == .active { Task { await spotify.resume() } } }
             .sheet(isPresented: $showLiked) { NavigationStack { Liked() } }
             .sensoryFeedback(.selection, trigger: spotify.now?.item?.uri)
             .tabViewBottomAccessory { MiniPlayer().onTapGesture { showPlayer = true } }

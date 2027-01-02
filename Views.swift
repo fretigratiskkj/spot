@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import CoreImage
+import CoreMotion
 import Translation
 import NaturalLanguage
 
@@ -97,6 +98,7 @@ struct Home: View {
                             if !spotify.albums.isEmpty {
                                 Button { surprise() } label: { chip("Me surpreenda", "dice") }
                             }
+                            NavigationLink { Shelf() } label: { chip("Estante de discos", "square.stack.3d.down.right") }
                             NavigationLink { TimeMachine() } label: { chip("Máquina do tempo", "clock.arrow.circlepath") }
                             NavigationLink { Radar() } label: { chip("Lançamentos", "dot.radiowaves.left.and.right") }
                             NavigationLink { OnThisDay() } label: { chip("Neste dia", "calendar") }
@@ -2694,8 +2696,13 @@ func coverColor(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Co
 struct ModesSection: View {
     @State private var clock = false
     @State private var car = false
+    @State private var stage = false
+    @AppStorage("holo") private var holo = true
     var body: some View {
         Section("Modos") {
+            Button("Letra gigante", systemImage: "textformat.size") { stage = true }
+                .fullScreenCover(isPresented: $stage) { Sideways { LyricsStage() } }
+            Toggle("Capa holográfica", isOn: $holo)
             Button("Modo relógio", systemImage: "clock") { clock = true }
                 .fullScreenCover(isPresented: $clock) { Sideways { ClockMode() } }
             Button("Modo carro", systemImage: "car") { car = true }
@@ -2876,7 +2883,7 @@ struct PlayerArt: View {
     @AppStorage("vinyl") private var vinyl = false
 
     var body: some View {
-        if vinyl { Vinyl(url: url) } else { Cover(url: url, radius: radius) }
+        if vinyl { Vinyl(url: url) } else { Cover(url: url, radius: radius).modifier(Holo()) }
     }
 }
 
@@ -3338,5 +3345,165 @@ struct OnThisDay: View {
         .scrollContentBackground(.hidden)
         .background { Backdrop() }
         .navigationTitle("Neste dia")
+    }
+}
+
+/// Capa viva: inclina junto com o celular e ganha um reflexo holográfico.
+struct Holo: ViewModifier {
+    @State private var motion = CMMotionManager()
+    @State private var start: (roll: Double, pitch: Double)?
+    @State private var x = 0.0
+    @State private var y = 0.0
+    @AppStorage("holo") private var on = true
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if on && !still {
+                    LinearGradient(colors: [.clear, .pink, .yellow, .mint, .cyan, .purple, .clear],
+                                   startPoint: UnitPoint(x: x - 0.4, y: y - 0.4), endPoint: UnitPoint(x: x + 1.4, y: y + 1.4))
+                        .opacity(min(0.35, (abs(x) + abs(y)) * 0.35))
+                        .blendMode(.screen)
+                        .allowsHitTesting(false)
+                }
+            }
+            .compositingGroup()
+            .rotation3DEffect(.degrees(still || !on ? 0 : x * 14), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            .rotation3DEffect(.degrees(still || !on ? 0 : -y * 14), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+            .onAppear {
+                guard on, !still, motion.isDeviceMotionAvailable else { return }
+                motion.deviceMotionUpdateInterval = 1.0 / 30
+                motion.startDeviceMotionUpdates(to: .main) { data, _ in
+                    guard let now = data?.attitude else { return }
+                    if start == nil { start = (now.roll, now.pitch) }
+                    guard let base = start else { return }
+                    x = x * 0.8 + max(-1, min(1, (now.roll - base.roll) * 2)) * 0.2
+                    y = y * 0.8 + max(-1, min(1, (now.pitch - base.pitch) * 2)) * 0.2
+                }
+            }
+            .onDisappear { motion.stopDeviceMotionUpdates(); start = nil; x = 0; y = 0 }
+    }
+}
+
+/// Letra em tela deitada: a palavra cantada salta, gigante.
+struct LyricsStage: View {
+    @Environment(Spotify.self) private var spotify
+    @AppStorage("lyricOffset") private var offset = 0.0
+    @State private var lines: [Line] = []
+    @State private var loading = true
+
+    /// A palavra do momento. Sem tempo por palavra, reparte a linha pelo tamanho de cada uma.
+    private func moment(at time: Double) -> (id: String, word: String, line: String) {
+        guard let i = lines.lastIndex(where: { $0.time <= time }), !lines[i].text.isEmpty else { return ("pausa", "♪", "") }
+        let line = lines[i]
+        let words = line.text.split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return ("pausa", "♪", "") }
+        var index = 0
+        if !line.words.isEmpty {
+            let done = line.words.last { $0.start <= time }.map { $0.offset } ?? 0
+            var seen = 0
+            for (n, word) in words.enumerated() {
+                if seen <= done { index = n }
+                seen += word.count + 1
+            }
+        } else {
+            let next = i + 1 < lines.count ? lines[i + 1].time : line.time + 4
+            let length = max(0.5, min(next - line.time, Double(line.text.count) * 0.12))
+            let sung = (time - line.time) / length * Double(line.text.count)
+            var seen = 0
+            for (n, word) in words.enumerated() {
+                if Double(seen) <= sung { index = n }
+                seen += word.count + 1
+            }
+        }
+        return ("\(i)-\(index)", words[index], line.text)
+    }
+
+    var body: some View {
+        let track = spotify.now?.item
+        TimelineView(.animation(paused: spotify.now?.is_playing != true)) { frame in
+            let playing = spotify.now?.is_playing == true
+            let time = Double(spotify.now?.progress_ms ?? 0) / 1000
+                + (playing ? max(0, frame.date.timeIntervalSince(spotify.fetched)) : 0) + offset
+                + UserDefaults.standard.double(forKey: "nudge." + (track?.uri ?? ""))
+            let now = moment(at: time)
+            VStack(spacing: 16) {
+                ZStack {
+                    Text(lines.isEmpty ? (loading ? "…" : "Sem letra") : now.word)
+                        .font(.system(size: 120, weight: .black, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.3)
+                        .id(now.id)
+                        .transition(.asymmetric(insertion: .scale(scale: 0.4).combined(with: .opacity),
+                                                removal: .scale(scale: 1.5).combined(with: .opacity)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(.spring(response: 0.25, dampingFraction: 0.6), value: now.id)
+                Text(now.line).font(.title3).foregroundStyle(.white.opacity(0.5)).lineLimit(1).minimumScaleFactor(0.6)
+            }
+        }
+        .background {
+            AsyncImage(url: track?.album?.images?.first?.url) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
+                .blur(radius: 70).opacity(0.4).ignoresSafeArea()
+        }
+        .task(id: track?.uri) {
+            lines = []; loading = true
+            if let track { lines = await spotify.lyrics(for: track) }
+            loading = false
+        }
+    }
+}
+
+/// Estante de discos: folheie as capas e toque em uma para pôr no toca-discos.
+struct Shelf: View {
+    @Environment(Spotify.self) private var spotify
+    @State private var chosen: Album?
+
+    var body: some View {
+        VStack(spacing: 24) {
+            if spotify.albums.isEmpty { Text("Salve álbuns no Spotify para encher a estante.").padding() }
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: -40) {
+                    ForEach(spotify.albums, id: \.uri) { album in
+                        Button {
+                            withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) { chosen = album }
+                            Task { await spotify.play(context: album.uri) }
+                        } label: {
+                            Cover(url: album.images?.first?.url, radius: 4)
+                                .frame(width: 210)
+                                .shadow(color: .black.opacity(0.6), radius: 10, x: -6)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Tocar \(album.name)")
+                        .scrollTransition(axis: .horizontal) { view, phase in
+                            view.rotation3DEffect(.degrees(phase.value * -55), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
+                                .scaleEffect(phase.isIdentity ? 1 : 0.82)
+                        }
+                    }
+                }.scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, 90, for: .scrollContent)
+            .frame(height: 250)
+            if let chosen {
+                Vinyl(url: chosen.images?.first?.url)
+                    .frame(maxWidth: 300)
+                    .id(chosen.uri)
+                    .transition(.move(edge: .top).combined(with: .scale(scale: 0.6)).combined(with: .opacity))
+                VStack {
+                    Text(chosen.name).font(.headline).lineLimit(1)
+                    Text(chosen.artists?.first?.name ?? "").foregroundStyle(.secondary)
+                }.padding(.horizontal)
+            } else {
+                Text("Puxe um disco").foregroundStyle(.secondary)
+            }
+            if let m = spotify.message { Text(m).font(.footnote).padding(.horizontal) }
+            Spacer(minLength: 0)
+        }
+        .padding(.top)
+        .frame(maxWidth: .infinity)
+        .background { Backdrop() }
+        .navigationTitle("Estante de discos")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

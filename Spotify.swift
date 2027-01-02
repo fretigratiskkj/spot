@@ -106,6 +106,9 @@ private enum Keychain {
         didSet { UserDefaults.standard.set(blockedUntil.timeIntervalSince1970, forKey: "blockedUntil") }
     }
     private var loading = false
+    /// Play que não pegou porque o Spotify estava dormindo: é reenviado quando você voltar.
+    private var waiting: (body: [String: Any]?, date: Date)?
+    private var retrying = false
     private var storedAt = Date.distantPast
     private static let file = URL.applicationSupportDirectory.appending(path: "biblioteca.json")
 
@@ -704,12 +707,44 @@ private enum Keychain {
         await setting("/repeat?state=\(next)")
     }
 
+    /// O Spotify às vezes aceita o play e não toca nada. Confere de verdade e, se preciso, acorda o app.
+    private func confirm(_ body: [String: Any]?) async {
+        for _ in 0..<2 {
+            try? await Task.sleep(for: .milliseconds(800))
+            // Se nem der para conferir, não faz nada: melhor não trocar de app à toa.
+            guard let data = try? await call("me/player?additional_types=episode") else { return }
+            if (try? JSONDecoder().decode(Playback.self, from: data))?.is_playing == true {
+                hold = .distantPast
+                await refresh()
+                return
+            }
+        }
+        hold = .distantPast
+        await refresh()
+        message = "O Spotify estava dormindo. Volte para o Spot que a música é enviada de novo."
+        if !retrying {
+            waiting = (body, .now)
+            await UIApplication.shared.open(URL(string: "spotify:")!)
+        }
+    }
+
+    /// Chamado quando o app volta para a frente.
+    func resume() async {
+        guard let pending = waiting else { return }
+        waiting = nil
+        guard Date.now.timeIntervalSince(pending.date) < 90 else { return }
+        retrying = true
+        defer { retrying = false }
+        try? await Task.sleep(for: .seconds(1))
+        await command("play", method: "PUT", body: pending.body)
+    }
+
     func command(_ name: String, method: String = "POST", body: [String: Any]? = nil, retry: Bool = true) async {
         lastError = ""
         if retry, (try? await call("me/player/\(name)", method: method, body: body)) != nil {
             message = nil
             try? await Task.sleep(for: .milliseconds(250))
-            await refresh()
+            if name == "play" { await confirm(body) } else { await refresh() }
             return
         }
         do {
@@ -726,7 +761,7 @@ private enum Keychain {
             try await call("me/player/\(name)\(name.contains("?") ? "&" : "?")device_id=\(id)", method: method, body: body)
             message = nil
             try? await Task.sleep(for: .milliseconds(500))
-            await refresh()
+            if name == "play" { await confirm(body) } else { await refresh() }
         } catch {
             if retry, method == "PUT", ["404", "500", "502", "503"].contains(where: lastError.hasPrefix) {
                 try? await Task.sleep(for: .seconds(1))
