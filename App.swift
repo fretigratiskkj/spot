@@ -53,7 +53,7 @@ struct Root: View {
             }
             .sensoryFeedback(.impact(weight: .heavy), trigger: shakes)
             .task {
-                await spotify.load()
+                await spotify.load(force: false)
                 while !Task.isCancelled {
                     await spotify.refresh()
                     try? await Task.sleep(for: .seconds(spotify.nextPoll))

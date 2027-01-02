@@ -6,14 +6,14 @@ let clientID = "a41360571dbe4a92ace34f3bc09ee727"
 private let redirect = "spotfreti://callback"
 private let scopes = "user-read-playback-position user-library-read playlist-read-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-follow-read playlist-modify-private playlist-modify-public ugc-image-upload user-library-modify user-follow-modify"
 
-struct Art: Decodable { let url: URL }
-struct Artist: Decodable { let name: String; let uri: String? }
-struct TopArtist: Decodable { let uri: String; let name: String; let images: [Art]? }
-struct Me: Decodable { let id: String?; let display_name: String?; let images: [Art]? }
+struct Art: Codable { let url: URL }
+struct Artist: Codable { let name: String; let uri: String? }
+struct TopArtist: Codable { let uri: String; let name: String; let images: [Art]? }
+struct Me: Codable { let id: String?; let display_name: String?; let images: [Art]? }
 struct Found: Decodable { let tracks: Page<Track> }
 struct Results: Decodable { let tracks: Page<Track>?; let artists: Page<TopArtist>?; let albums: Page<Album>?; let playlists: Page<Playlist?>? }
-struct Album: Decodable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
-struct Track: Decodable {
+struct Album: Codable { let uri: String; let name: String; let images: [Art]?; let artists: [Artist]?; let release_date: String?; let album_type: String?; let total_tracks: Int? }
+struct Track: Codable {
     let uri: String; let name: String; let duration_ms: Int; let artists: [Artist]; var album: Album?; let explicit: Bool?
     private enum Keys: String, CodingKey { case uri, name, duration_ms, artists, album, explicit, show }
     /// Episódios não têm artistas nem álbum: o programa ocupa o lugar dos dois.
@@ -32,10 +32,15 @@ struct Show: Decodable { let id: String; let name: String; let publisher: String
 struct SavedShow: Decodable { let show: Show }
 struct Resume: Decodable { let resume_position_ms: Int; let fully_played: Bool }
 struct Episode: Decodable { let uri: String; let name: String; let duration_ms: Int; let release_date: String?; let images: [Art]?; let resume_point: Resume? }
-struct Owner: Decodable { let id: String?; let display_name: String? }
-struct Playlist: Decodable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
+struct Owner: Codable { let id: String?; let display_name: String? }
+struct Playlist: Codable { let uri: String; let name: String; let images: [Art]?; let owner: Owner? }
 struct Following: Decodable { let artists: Page<TopArtist> }
-struct Page<T: Decodable>: Decodable { let items: [T] }
+struct Page<T: Decodable>: Decodable { let items: [T]; let total: Int? }
+/// O que fica guardado no celular para o app abrir na hora.
+private struct Stored: Codable {
+    let date: Date; let me: Me?; let albums: [Album]; let playlists: [Playlist]; let liked: [Track]
+    let likedDates: [String: String]; let followed: [TopArtist]; let recent: [Track]; let artists: [TopArtist]
+}
 struct SavedAlbum: Decodable { let album: Album }
 struct SavedTrack: Decodable { let track: Track; let added_at: String? }
 struct Playback: Decodable { let is_playing: Bool; var progress_ms: Int?; let item: Track?; let shuffle_state: Bool?; let repeat_state: String? }
@@ -101,6 +106,27 @@ private enum Keychain {
         didSet { UserDefaults.standard.set(blockedUntil.timeIntervalSince1970, forKey: "blockedUntil") }
     }
     private var loading = false
+    private var storedAt = Date.distantPast
+    private static let file = URL.applicationSupportDirectory.appending(path: "biblioteca.json")
+
+    init() { restore() }
+
+    private func restore() {
+        guard loggedIn, let data = try? Data(contentsOf: Self.file),
+              let saved = try? JSONDecoder().decode(Stored.self, from: data) else { return }
+        storedAt = saved.date; me = saved.me; albums = saved.albums; playlists = saved.playlists
+        liked = saved.liked; likedDates = saved.likedDates; followed = saved.followed
+        recent = saved.recent; artists = saved.artists
+    }
+
+    private func store(_ date: Date) {
+        guard loggedIn else { return }
+        storedAt = date
+        let saved = Stored(date: date, me: me, albums: albums, playlists: playlists, liked: liked,
+                           likedDates: likedDates, followed: followed, recent: recent, artists: artists)
+        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(saved).write(to: Self.file, options: .atomic)
+    }
 
     func login(_ session: WebAuthenticationSession) async {
         let verifier = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
@@ -137,7 +163,7 @@ private enum Keychain {
         if let new = t.refresh_token { Keychain.save(new) }
     }
 
-    func logout() { releases = []; likedDates = [:]; Keychain.save(nil); access = ""; expires = .distantPast; loggedIn = false }
+    func logout() { try? FileManager.default.removeItem(at: Self.file); storedAt = .distantPast; me = nil; albums = []; playlists = []; liked = []; followed = []; recent = []; artists = []; releases = []; likedDates = [:]; Keychain.save(nil); access = ""; expires = .distantPast; loggedIn = false }
 
     /// Um pedido de token por vez: o Spotify troca o refresh token, e dois pedidos juntos se atrapalham.
     private func renew() async throws {
@@ -205,7 +231,9 @@ private enum Keychain {
     }
 
     /// Um pedido de cada vez, e cada parte é independente: se uma falhar, as outras aparecem.
-    func load() async {
+    /// force: false usa só o que está guardado, se tiver menos de 3 horas.
+    func load(force: Bool = true) async {
+        if !force, Date.now.timeIntervalSince(storedAt) < 3 * 3600 { return }
         if loading { return }
         loading = true
         defer { loading = false }
@@ -223,8 +251,12 @@ private enum Keychain {
         if let page: Page<SavedAlbum> = await fetch("me/albums?limit=50") { albums = page.items.map(\.album) }
         if let page: Page<SavedTrack> = await fetch("me/tracks?limit=50") {
             for saved in page.items { likedDates[saved.track.uri] = saved.added_at }
-            if liked.count <= 50 || page.items.count < 50 { liked = page.items.map(\.track) }
-            if page.items.count == 50 { Task { await loadAllLiked() } }
+            // Se o total e as 50 mais novas não mudaram, não baixa tudo de novo.
+            let same = page.total == liked.count && liked.prefix(page.items.count).map(\.uri) == page.items.map(\.track.uri)
+            if !same {
+                if liked.count <= 50 || page.items.count < 50 { liked = page.items.map(\.track) }
+                if page.items.count == 50 { Task { await loadAllLiked() } }
+            }
         }
         if let following: Following = await fetch("me/following?type=artist&limit=50") { followed = following.artists.items }
         if let page: Page<SavedTrack> = await fetch("me/player/recently-played?limit=30") {
@@ -233,6 +265,8 @@ private enum Keychain {
         }
         if let page: Page<TopArtist> = await fetch("me/top/artists?limit=20") { artists = page.items }
         message = failure.isEmpty ? nil : "Parte da biblioteca não carregou (\(failure.prefix(90))). Puxe para tentar de novo."
+        // Com falha, a data fica antiga para tentar de novo na próxima abertura.
+        store(failure.isEmpty ? .now : .distantPast)
     }
 
     /// A API entrega no máximo 50 por vez, então busca página por página até acabar.
@@ -257,12 +291,14 @@ private enum Keychain {
                 failures += 1
                 if failures > 3 || !loggedIn {
                     message = "Não deu para carregar todas as curtidas. Puxe para tentar de novo."
+                    store(.distantPast)
                     return
                 }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
         liked = all
+        store(storedAt)
     }
 
     func refresh() async {
