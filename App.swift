@@ -13,6 +13,8 @@ struct Root: View {
     @Environment(Spotify.self) private var spotify
     @Environment(\.webAuthenticationSession) private var session
     @State private var showPlayer = false
+    @State private var shakes = 0
+    @AppStorage("shake") private var shake = false
     @AppStorage("accent") private var accent = "Rosa"
     @AppStorage("awake") private var awake = false
     @AppStorage("coverColors") private var coverColors = false
@@ -44,6 +46,12 @@ struct Root: View {
             }
             .onChange(of: awake, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
             .sheet(isPresented: $showPlayer) { NowPlaying() }
+            .onReceive(NotificationCenter.default.publisher(for: .shaken)) { _ in
+                guard shake, spotify.now?.is_playing == true else { return }
+                shakes += 1
+                Task { await spotify.command("next") }
+            }
+            .sensoryFeedback(.impact(weight: .heavy), trigger: shakes)
             .task {
                 await spotify.load()
                 while !Task.isCancelled {
@@ -79,5 +87,15 @@ final class Orientation: NSObject, UIApplicationDelegate {
             controller = current.presentedViewController
         }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: new)) { _ in }
+    }
+}
+
+extension Notification.Name { static let shaken = Notification.Name("shaken") }
+
+/// O iOS avisa a janela quando o iPhone é sacudido; daqui o aviso segue para o app.
+extension UIWindow {
+    open override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        super.motionEnded(motion, with: event)
+        if motion == .motionShake { NotificationCenter.default.post(name: .shaken, object: nil) }
     }
 }

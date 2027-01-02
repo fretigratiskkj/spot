@@ -95,6 +95,14 @@ struct Home: View {
                         }.padding(.horizontal)
                     }.buttonStyle(Bounce())
                     if let m = spotify.message { Text(m).padding(.horizontal) }
+                    if filter != "Podcasts" && !spotify.albums.isEmpty {
+                        Button("Me surpreenda", systemImage: "dice") { surprise() }
+                            .buttonStyle(.glass).controlSize(.large).padding(.horizontal)
+                    }
+                    if filter != "Podcasts" {
+                        NavigationLink { TimeMachine() } label: { Label("Máquina do tempo", systemImage: "clock.arrow.circlepath") }
+                            .buttonStyle(.glass).controlSize(.large).padding(.horizontal)
+                    }
                     switch filter {
                     case "Podcasts": HomePodcasts()
                     default:
@@ -128,6 +136,13 @@ struct Home: View {
             }
             .refreshable { await spotify.load() }
         }
+    }
+
+    /// Sorteia um álbum salvo, evitando o que já está tocando.
+    private func surprise() {
+        let current = spotify.now?.item?.album?.uri
+        guard let album = spotify.albums.filter({ $0.uri != current }).randomElement() ?? spotify.albums.first else { return }
+        Task { await spotify.play(context: album.uri) }
     }
 
     private var quickGrid: some View {
@@ -179,6 +194,8 @@ struct Home: View {
 
 struct Profile: View {
     var page: String? = nil
+    @AppStorage("vinyl") private var vinyl = false
+    @AppStorage("shake") private var shake = false
     @Environment(Spotify.self) private var spotify
     @AppStorage("blurArt") private var blurArt = true
     @AppStorage("corner") private var corner = 10.0
@@ -281,6 +298,9 @@ struct Profile: View {
             LabeledContent("Desfoque") { Slider(value: $blur, in: 10...140) }
             LabeledContent("Intensidade") { Slider(value: $strength, in: 0.05...0.8) }
         }
+        Section {
+            Toggle("Capa como disco de vinil", isOn: $vinyl)
+        } header: { Text("Player") } footer: { Text("O disco gira enquanto a música toca.") }
         Section("Layout") {
             LabeledContent("Cantos") { Slider(value: $corner, in: 0...24) }
             Toggle("Biblioteca em grade", isOn: $grid)
@@ -312,6 +332,9 @@ struct Profile: View {
                 Text("Não").tag("off"); Text("Tudo").tag("context"); Text("Uma").tag("track")
             }
         }
+        Section {
+            Toggle("Sacudir para pular a música", isOn: $shake)
+        } footer: { Text("Funciona com o Spot aberto na tela.") }
         Section("Tocar em") {
             ForEach(spotify.devices, id: \.id) { device in
                 Button {
@@ -564,6 +587,15 @@ struct Library: View {
     @Environment(Spotify.self) private var spotify
     @AppStorage("grid") private var grid = false
     @AppStorage("mixed") private var mixed = ""
+    @AppStorage("pinned") private var pinned = ""
+    private var pins: [String] { pinned.split(separator: "\n").map(String.init) }
+    private func togglePin(_ id: String) {
+        pinned = (pins.contains(id) ? pins.filter { $0 != id } : pins + [id]).joined(separator: "\n")
+    }
+    private var items: [Item] {
+        let all = sortedItems
+        return all.filter { pins.contains($0.id) } + all.filter { !pins.contains($0.id) }
+    }
     private func isMixed(_ id: String) -> Bool { mixed.split(separator: "\n").contains { $0 == id } }
     private func toggleMixed(_ id: String) {
         var list = mixed.split(separator: "\n").map(String.init)
@@ -575,7 +607,7 @@ struct Library: View {
     @State private var text = ""
     @State private var creating = false
 
-    private var items: [Item] {
+    private var sortedItems: [Item] {
         var all: [Item] = []
         if filter == "" || filter == "Playlists" || filter == "Salvas" {
             let lists = spotify.playlists.filter { filter == "" || spotify.owns($0.uri) == (filter == "Playlists") }
@@ -628,6 +660,8 @@ struct Library: View {
                             } else {
                                 NavigationLink { Detail(item: item) } label: { cell(item) }.buttonStyle(.plain)
                                     .contextMenu {
+                                        Button(pins.contains(item.id) ? "Desafixar" : "Fixar na biblioteca",
+                                               systemImage: pins.contains(item.id) ? "pin.slash" : "pin") { togglePin(item.id) }
                                         if item.id.contains(":playlist:") {
                                             Button(isMixed(item.id) ? "Tirar selo de mixada" : "Marcar como mixada", systemImage: "slider.vertical.3") { toggleMixed(item.id) }
                                         }
@@ -665,6 +699,9 @@ struct Library: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item?.name ?? "Músicas curtidas").font(grid ? .footnote.bold() : .body.bold()).lineLimit(2)
                 if let item, isMixed(item.id) { MixedBadge() }
+                if let item, pins.contains(item.id) {
+                    Label("Fixada", systemImage: "pin.fill").font(.caption2).foregroundStyle(.secondary)
+                }
                 Text(item?.detail ?? "Playlist").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             if !grid { Spacer(minLength: 0) }
@@ -729,6 +766,7 @@ struct Liked: View {
                 }
                 .buttonStyle(PressStyle()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 .addToPlaylist(track)
+                .swipeToQueue(track)
             }
         }
         .listStyle(.plain)
@@ -742,6 +780,8 @@ struct Liked: View {
 
 struct MiniPlayer: View {
     @Environment(Spotify.self) private var spotify
+    @State private var drag: CGFloat = 0
+    @State private var skips = 0
     var body: some View {
         HStack(spacing: 12) {
             Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 6).frame(width: 32)
@@ -760,6 +800,18 @@ struct MiniPlayer: View {
         }
         .padding(.horizontal)
         .contentShape(.rect)
+        .offset(x: drag)
+        // Arrastar para a esquerda pula; para a direita volta.
+        .gesture(DragGesture(minimumDistance: 20)
+            .onChanged { drag = $0.translation.width / 3 }
+            .onEnded { value in
+                withAnimation(.snappy) { drag = 0 }
+                let x = value.translation.width
+                guard abs(x) > 60, abs(x) > abs(value.translation.height) else { return }
+                skips += 1
+                Task { if x < 0 { await spotify.command("next") } else { await spotify.previous() } }
+            })
+        .sensoryFeedback(.impact, trigger: skips)
     }
 }
 
@@ -776,6 +828,19 @@ func averageColor(_ url: URL) async -> UIColor? {
 
 struct NowPlaying: View {
     @Environment(Spotify.self) private var spotify
+    @State private var heart = false
+
+    /// Só curte: tocar duas vezes de novo não remove.
+    private func like() {
+        guard let uri = spotify.now?.item?.uri else { return }
+        Task {
+            guard await spotify.setSaved(uri, true), spotify.now?.item?.uri == uri else { return }
+            saved = true
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) { heart = true }
+            try? await Task.sleep(for: .milliseconds(800))
+            withAnimation(.easeOut) { heart = false }
+        }
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var zoom = false
     @State private var fullLyrics = false
@@ -806,13 +871,21 @@ struct NowPlaying: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 20) {
                 topBar
-                Cover(url: art, radius: 22)
+                PlayerArt(url: art, radius: 22)
                     .id(track?.uri)
                     .transition(.push(from: .trailing))
                     .scaleEffect(playing ? 1 : 0.86)
                     .animation(.spring(response: 0.5, dampingFraction: 0.7), value: playing)
                     .animation(.spring(response: 0.6, dampingFraction: 0.85), value: track?.uri)
+                    .onTapGesture(count: 2) { like() }
                     .onTapGesture { zoom = true }
+                    .overlay {
+                        Image(systemName: "heart.fill").font(.system(size: 120)).foregroundStyle(.white)
+                            .shadow(radius: 16)
+                            .scaleEffect(heart ? 1 : 0.4).opacity(heart ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
+                    .sensoryFeedback(.success, trigger: heart) { _, on in on }
                     .shadow(radius: 24, y: 12)
                     .padding(.vertical, 12)
                 titleRow
@@ -1290,6 +1363,7 @@ struct Detail: View {
                 }
                 .buttonStyle(PressStyle()).listRowBackground(Color.clear)
                 .addToPlaylist(track)
+                .swipeToQueue(track)
             }
             .onDelete(perform: editable && query.isEmpty && sorting == "Original" ? remove : nil)
             .onMove(perform: editable && query.isEmpty && sorting == "Original" ? move : nil)
@@ -2038,6 +2112,7 @@ struct LikedByArtist: View {
                 }
                 .buttonStyle(PressStyle()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 .addToPlaylist(track)
+                .swipeToQueue(track)
             }
         }
         .listStyle(.plain)
@@ -2325,6 +2400,7 @@ struct Stats: View {
     @State private var tracks: [Track] = []
     @State private var artists: [TopArtist] = []
     @State private var loading = true
+    @State private var recap = false
 
     var body: some View {
         ScrollView {
@@ -2340,6 +2416,10 @@ struct Stats: View {
                     if let top = artists.first { big("Artista mais ouvido", top.name, top.images?.first?.url, radius: 100) }
                     if let top = tracks.first { big("Música mais ouvida", top.name, top.album?.images?.first?.url, radius: 8) }
                 }
+                if !loading && !(artists.isEmpty && tracks.isEmpty) {
+                    Button("Criar retrospectiva", systemImage: "sparkles") { recap = true }
+                        .buttonStyle(.glassProminent).controlSize(.large).frame(maxWidth: .infinity)
+                }
                 if !artists.isEmpty {
                     list("Artistas mais ouvidos", artists.map { ($0.name, "Artista", $0.images?.first?.url) }, radius: 24)
                 }
@@ -2350,6 +2430,11 @@ struct Stats: View {
         }
         .background { Color(white: 0.07).ignoresSafeArea() }
         .navigationTitle("Estatísticas musicais")
+        .sheet(isPresented: $recap) {
+            RecapSheet(period: range == "short_term" ? "Últimas 4 semanas" : range == "medium_term" ? "Últimos 6 meses" : "Último ano",
+                       artists: artists.prefix(5).map(\.name), songs: tracks.prefix(5).map(\.name),
+                       photo: artists.first?.images?.first?.url)
+        }
         .task(id: range) { await load() }
     }
 
@@ -2456,7 +2541,7 @@ struct LandscapePlayer: View {
     }
 
     private var art: some View {
-        Cover(url: spotify.now?.item?.album?.images?.first?.url, radius: 14)
+        PlayerArt(url: spotify.now?.item?.album?.images?.first?.url, radius: 14)
             .aspectRatio(1, contentMode: .fit)
             .id(spotify.now?.item?.uri)
             .transition(.push(from: .trailing))
@@ -2676,5 +2761,200 @@ struct AnalogClock: View {
         line(context, size, second / 60, -0.17, 0.98, 0.012, accent)
         dot(context, size, 0.03, accent)
         dot(context, size, 0.014, .black)
+    }
+}
+
+/// Capa do player: quadrada, ou girando num toca-discos se o vinil estiver ligado.
+struct PlayerArt: View {
+    let url: URL?
+    let radius: CGFloat
+    @AppStorage("vinyl") private var vinyl = false
+
+    var body: some View {
+        if vinyl { Vinyl(url: url) } else { Cover(url: url, radius: radius) }
+    }
+}
+
+struct Vinyl: View {
+    @Environment(Spotify.self) private var spotify
+    let url: URL?
+    @State private var turned = 0.0
+    @State private var since: Date?
+
+    var body: some View {
+        let playing = spotify.now?.is_playing == true
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                GeometryReader { box in
+                    let side = min(box.size.width, box.size.height)
+                    ZStack {
+                        TimelineView(.animation(paused: !playing)) { time in
+                            // 200 graus por segundo = 33 rotações por minuto.
+                            disc(side * 0.9)
+                                .rotationEffect(.degrees(turned + (since.map { time.date.timeIntervalSince($0) } ?? 0) * 200))
+                        }
+                        .position(x: side * 0.45, y: side * 0.55)
+                        arm(side)
+                            .rotationEffect(.degrees(playing ? 16 : -6), anchor: .top)
+                            .position(x: side * 0.92, y: side * 0.375)
+                            .animation(.spring(response: 0.8, dampingFraction: 0.8), value: playing)
+                    }
+                    .frame(width: side, height: side)
+                }
+            }
+            .onChange(of: playing, initial: true) { _, on in
+                if on { since = .now }
+                else if let start = since {
+                    turned = (turned + Date.now.timeIntervalSince(start) * 200).truncatingRemainder(dividingBy: 360)
+                    since = nil
+                }
+            }
+    }
+
+    private func disc(_ size: CGFloat) -> some View {
+        ZStack {
+            Circle().fill(Color(white: 0.05))
+            ForEach(0..<6, id: \.self) { ring in
+                Circle().stroke(.white.opacity(0.08), lineWidth: 1).padding(size * (0.02 + 0.03 * CGFloat(ring)))
+            }
+            Cover(url: url, radius: size).frame(width: size * 0.56)
+            Circle().fill(.black).frame(width: size * 0.04)
+        }
+        .frame(width: size, height: size)
+    }
+
+    /// Braço do toca-discos, preso pelo topo.
+    private func arm(_ side: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Capsule().fill(Color(white: 0.75)).frame(width: side * 0.022, height: side * 0.48)
+            RoundedRectangle(cornerRadius: 3).fill(Color(white: 0.9)).frame(width: side * 0.06, height: side * 0.07)
+        }
+        .overlay(alignment: .top) {
+            Circle().fill(Color(white: 0.55)).frame(width: side * 0.09, height: side * 0.09).offset(y: -side * 0.045)
+        }
+        .shadow(radius: 4, y: 3)
+    }
+}
+
+/// Cartão de retrospectiva para compartilhar.
+struct RecapSheet: View {
+    let period: String
+    let artists: [String]
+    let songs: [String]
+    let photo: URL?
+    @State private var picture: UIImage?
+    @State private var rendered: Image?
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Minha retrospectiva").font(.title.bold())
+            Text(period).font(.subheadline).opacity(0.75)
+            if let picture {
+                Image(uiImage: picture).resizable().scaledToFill()
+                    .frame(width: 180, height: 180).clipShape(.circle).frame(maxWidth: .infinity)
+            }
+            ranking("Top artistas", artists)
+            ranking("Top músicas", songs)
+            Text("Spot").font(.headline)
+        }
+        .padding(24)
+        .foregroundStyle(.white)
+        .frame(width: 320, alignment: .leading)
+        .background(LinearGradient(colors: [.pink, .purple, .black], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: .rect(cornerRadius: 24))
+    }
+
+    private func ranking(_ title: String, _ names: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline).opacity(0.75)
+            ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                Text("\(index + 1). \(name)").bold().lineLimit(1)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ScrollView { card.padding(.top, 24) }
+            if let rendered {
+                ShareLink(item: rendered, preview: SharePreview("Minha retrospectiva", image: rendered)) {
+                    Label("Compartilhar", systemImage: "square.and.arrow.up")
+                }.buttonStyle(.glassProminent).controlSize(.large)
+            } else { ProgressView() }
+        }
+        .padding(.bottom)
+        .presentationDragIndicator(.visible)
+        .task {
+            if let photo, let (data, _) = try? await URLSession.shared.data(from: photo) { picture = UIImage(data: data) }
+            let renderer = ImageRenderer(content: card)
+            renderer.scale = 3
+            if let image = renderer.uiImage { rendered = Image(uiImage: image) }
+        }
+    }
+}
+
+/// Deslizar a música para a direita coloca na fila.
+struct SwipeToQueue: ViewModifier {
+    @Environment(Spotify.self) private var spotify
+    let track: Track
+    @State private var added = 0
+
+    func body(content: Content) -> some View {
+        content
+            .swipeActions(edge: .leading) {
+                Button("Fila", systemImage: "text.badge.plus") {
+                    added += 1
+                    Task { await spotify.command("queue?uri=" + track.uri) }
+                }.tint(.green)
+            }
+            .sensoryFeedback(.success, trigger: added)
+    }
+}
+
+extension View {
+    func swipeToQueue(_ track: Track) -> some View { modifier(SwipeToQueue(track: track)) }
+}
+
+/// Curtidas separadas pela década de lançamento do álbum.
+struct TimeMachine: View {
+    @Environment(Spotify.self) private var spotify
+
+    private var decades: [(year: Int, tracks: [Track])] {
+        let dated = spotify.liked.compactMap { track -> (Int, Track)? in
+            guard !track.uri.hasPrefix("spotify:local:"),
+                  let date = track.album?.release_date, let year = Int(date.prefix(4)), year > 1900 else { return nil }
+            return (year / 10 * 10, track)
+        }
+        return Dictionary(grouping: dated, by: \.0)
+            .map { (year: $0.key, tracks: $0.value.map(\.1)) }
+            .sorted { $0.year < $1.year }
+    }
+
+    var body: some View {
+        List {
+            if spotify.loadingLiked { Text("Ainda carregando as curtidas…").foregroundStyle(.secondary) }
+            if let m = spotify.message { Text(m).font(.footnote) }
+            ForEach(decades, id: \.year) { decade in
+                Button {
+                    Task { await spotify.play(tracks: Array(decade.tracks.shuffled().prefix(100).map(\.uri))) }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("Anos \(String(decade.year))").font(.title2.bold())
+                            Text("\(decade.tracks.count) \(decade.tracks.count == 1 ? "música" : "músicas")")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "shuffle")
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(PressStyle()).listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { Backdrop() }
+        .navigationTitle("Máquina do tempo")
     }
 }
